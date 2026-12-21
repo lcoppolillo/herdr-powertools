@@ -457,6 +457,16 @@
                           }
                         },
                         {
+                          "id": "file-preview",
+                          "type": "block",
+                          "content": {
+                            "mod": "file-preview",
+                            "props": {
+                              "mode": "side"
+                            }
+                          }
+                        },
+                        {
                           "id": "database",
                           "hidden": true,
                           "type": "block",
