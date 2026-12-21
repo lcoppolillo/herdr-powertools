@@ -16,6 +16,9 @@ const DEFINITION_CONTINUATION = new RegExp("^" + DEFINITION_LABEL);
 const DEFINITION_HEAD = /^[ \t]*(?:[\[>]|[-+*][ \t]|\d{1,9}[.)][ \t]|$)/;
 const MAX_MARKUP_LINE = 4096;
 const MAX_IMAGES = 32;
+const MAX_DIAGRAMS = 32;
+// A fenced block whose info string starts with `mermaid`, anywhere a fence can open.
+const MERMAID = /^ {0,3}(?:\x60{3,}|~{3,})[ \t]*mermaid(?![^ \t\r\n])/m;
 const SCAN_BUDGET_MS = 250;
 
 function relativeRaster(destination) {
@@ -26,15 +29,17 @@ function relativeRaster(destination) {
   return path;
 }
 
-// Promote only single-line paragraphs whose surrounding context is clear.
+// Promote only single-line paragraphs whose surrounding context is clear, and closed top-level
+// ```mermaid fences (as `{ type: "mermaid", source }` blocks, drawn by markdown-mermaid.js).
 // Let TextView parse every other Markdown construct in the original source.
 export function scanMarkdownImages(display) {
-  if (!display.includes("![")) return null;
+  if (!display.includes("![") && !MERMAID.test(display)) return null;
   const breaks = /[\r\n]+/g, nextBlank = /[ \t]*(?:\r|\n|$)/y;
   const images = [], definitions = [];
   const deadline = performance.now() + SCAN_BUDGET_MS;
   let previousBlank = true, previousDefinition = false, fence = null, htmlEnd = null;
   let openDefinition = false;
+  let diagram = null, diagrams = 0;
 
   for (let offset = 0, lines = 0; offset < display.length;) {
     // Leave time for the rest of the editor's task before Herdr's interrupt.
@@ -75,11 +80,23 @@ export function scanMarkdownImages(display) {
     if (fenceLine) {
       const marker = fenceLine[1], rest = line.slice(fenceLine[0].length);
       if (fence) {
-        if (marker[0] === fence[0] && marker.length >= fence.length && BLANK.test(rest)) fence = null;
+        if (marker[0] === fence[0] && marker.length >= fence.length && BLANK.test(rest)) {
+          // An unclosed fence runs to the end of the document: it never becomes a diagram.
+          if (diagram) images.push({ type: "mermaid", start: diagram.start, end, source: display.slice(diagram.body, start) });
+          fence = null;
+          diagram = null;
+        }
         continue;
       }
       // Backtick and math fences cannot repeat their marker in the opening line's metadata.
-      if (marker[0] === "~" || !rest.includes(marker[0])) { fence = marker; continue; }
+      if (marker[0] === "~" || !rest.includes(marker[0])) {
+        fence = marker;
+        if (marker[0] !== "$" && diagrams < MAX_DIAGRAMS && /^[ \t]*mermaid(?:[ \t]|$)/.test(rest)) {
+          diagram = { start, body: offset };
+          diagrams++;
+        }
+        continue;
+      }
     }
     if (fence) continue;
     const html = HTML.exec(line);

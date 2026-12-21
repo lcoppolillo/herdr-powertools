@@ -49,6 +49,7 @@ import * as mediaZoom from "./media-zoom.mjs";
 import { formatShortcut } from "./shortcut.js";
 import { scanMarkdownImages } from "./markdown-images.mjs";
 import { closeMedia, mediaFor, prepareMedia, retryMedia } from "./markdown-media.js";
+import { closeDiagrams, colorsOf, diagramFor, prepareDiagrams } from "./markdown-mermaid.js";
 
 const MOD = "file-editor";
 // The pane's name while it shows no file.
@@ -599,18 +600,22 @@ export default class FileEditor extends View {
     let preview = d.markdownPreview;
     if (preview?.source !== d.text) {
       const links = edit.markdownLinks(d.text);
-      const blocks = d.text.includes("![") && app()?.platform !== "windows" ? scanMarkdownImages(links?.text ?? d.text) : null;
+      const blocks = (d.text.includes("![") || d.text.includes("mermaid")) && app()?.platform !== "windows" ? scanMarkdownImages(links?.text ?? d.text) : null;
       const paths = blocks?.filter(block => block.type === "image").map(block => block.path) ?? [];
+      const diagrams = blocks?.filter(block => block.type === "mermaid").map(block => block.source) ?? [];
       if (!paths.length && preview?.paths.length) closeMedia(d);
-      preview = d.markdownPreview = { source: d.text, links, blocks, paths };
+      if (!diagrams.length && preview?.diagrams?.length) closeDiagrams(d);
+      preview = d.markdownPreview = { source: d.text, links, blocks, paths, diagrams };
       this.indexPreviewMatches(d);
     }
     if (preview.paths.length) prepareMedia(d, preview.paths, cx, mode);
+    if (preview.diagrams.length) prepareDiagrams(d, preview.diagrams, colorsOf(theme()), cx);
   }
 
   clearMarkdown(d, cx) {
     const preview = d.markdownPreview;
     d.markdownPreview = null;
+    if (preview?.diagrams?.length) closeDiagrams(d);
     if (preview?.paths.length) return closeMedia(d, cx);
   }
 
@@ -1835,6 +1840,7 @@ export default class FileEditor extends View {
       })
       .children(blocks.map(block => {
         if (block.type === "text") return this.markdownText(t, d, tab, links, block).scrollable(false);
+        if (block.type === "mermaid") return this.diagram(t, d, tab, links, source, block);
         const media = mediaFor(d, block.path);
         const label = block.alt || block.path;
         const figure = div().id(`fe-md-figure-${tab.n}-${block.start}`).min_w(0).flex_none();
@@ -1848,6 +1854,22 @@ export default class FileEditor extends View {
         const height = width * media.displayHeight / media.displayWidth;
         return figure.child(image(media.asset).w(width).h(height)).tooltip(label);
       }));
+  }
+
+  // A ```mermaid fence of the page: the diagram once drawn, else the fence as the code it is (while
+  // it is drawn, and under the reason when it can't be).
+  diagram(t, d, tab, links, source, block) {
+    const drawn = diagramFor(d, block.source);
+    const code = () => this.markdownText(t, d, tab, links, { text: source.slice(block.start, block.end), start: block.start, end: block.end }).scrollable(false);
+    if (drawn?.asset && drawn.width && drawn.height) {
+      const width = Math.min(tab.markdownWidth || 600, drawn.width);
+      return div().id(`fe-md-diagram-${tab.n}-${block.start}`).min_w(0).flex_none()
+        .child(image(drawn.asset).w(width).h(width * drawn.height / drawn.width)).tooltip("Mermaid diagram");
+    }
+    if (!drawn?.error) return code();
+    return v_flex().id(`fe-md-diagram-${tab.n}-${block.start}`).min_w(0).gap(4)
+      .child(div().text_size(12).text_color(t.muted).child("Mermaid: " + drawn.error))
+      .child(code());
   }
 
   markdownText(t, d, tab, links, block) {
