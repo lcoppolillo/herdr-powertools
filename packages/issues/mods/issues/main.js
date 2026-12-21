@@ -25,7 +25,7 @@ const KEEP_ENTRIES = 16;       // lists kept between switches and restarts: a re
 const KEEP_PLACES = 60;        // folders whose repository is remembered
 const KEEP_REFS = 20;          // checkouts whose branches are remembered, to see them move
 const KEEP_VIEWS = 60;         // repositories whose chosen view is remembered
-const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept issues may take (the store refuses a value over 1 MiB)
+const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept lists (issues and pull requests) may take (the store refuses a value over 1 MiB)
 
 function load(name, fallback) {
   try { return JSON.parse(localStorage.getItem(name) ?? "null") ?? fallback; } catch { return fallback; }

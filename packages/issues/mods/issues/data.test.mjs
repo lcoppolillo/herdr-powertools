@@ -1,8 +1,12 @@
 // node --test packages/issues/mods/issues/data.test.mjs
 // What labels say, the groups and their order, the search, and the text for an agent.
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { data, app, open, node, pull, rollup } from "../../../../docs/tests/issues-host.mjs";
+import { data, app, open, node, pull, rollup, writes } from "../../../../docs/tests/issues-host.mjs";
+
+// Nothing a stub answers writes either: the host notes the program it runs, and a stub that answers by itself does too.
+afterEach(() => { assert.deepEqual(app.violations ?? [], [], "a program that writes was run"); app.violations = []; });
+const noted = (cmd, args) => { const wrote = writes(cmd, args); if (wrote) app.violations.push(wrote); };
 
 const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, priorityFromField, filterMilestone, NONE } = data;
 
@@ -100,7 +104,8 @@ const field = (name, field = "Priority") => ({ issueFieldValues: { nodes: [{ __t
 const reads = async (nodes, { milestones = [], ...opts } = {}) => {
   await open();
   const queries = [];
-  app.exec = async (_cmd, args) => {
+  app.exec = async (cmd, args) => {
+    noted(cmd, args);
     const query = args.find(a => a.startsWith("query="));
     queries.push(query);
     const closed = query.includes("states:CLOSED");
@@ -145,7 +150,8 @@ test("closed reads ask for CLOSED once", async () => {
 test("a host without issue fields is read without them", async () => {
   await open();
   const queries = [];
-  app.exec = async (_cmd, args) => {
+  app.exec = async (cmd, args) => {
+    noted(cmd, args);
     const query = args.find(a => a.startsWith("query="));
     queries.push(query);
     if (query.includes("issueFieldValues")) return { code: 1, stdout: "", stderr: "Field 'issueFieldValues' doesn't exist on type 'Issue'" };
@@ -297,6 +303,7 @@ const paged = async (pages, repo = "me/a", root = "/a") => {
   await open({ pulls: [] });
   const base = app.exec, seen = [];
   app.exec = async (cmd, args, o) => {
+    noted(cmd, args);
     if (!args.some(a => a.includes("pullRequests("))) return base(cmd, args, o);
     const cursor = args.find(a => a.startsWith("cursor="))?.slice(7) ?? null;
     seen.push(args);

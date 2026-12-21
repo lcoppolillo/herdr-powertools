@@ -82,15 +82,23 @@ export const rollup = ({ runs = {}, contexts = {}, nodes = [] } = {}) => {
   return { state: "SUCCESS", contexts: { totalCount: sum(runs) + sum(contexts), checkRunCountsByState: counts(runs), statusContextCountsByState: counts(contexts), nodes } };
 };
 
-// Is this program one that writes? Null for what the panel may run: `git rev-parse`, `git for-each-ref`,
-// `gh repo view` and `gh api graphql` with a query that holds no mutation (and no `-X`, `--method`, `-F`).
+// Is this program one that writes? Null only for the shapes the panel runs: `git rev-parse --show-toplevel`,
+// `git for-each-ref --format=... refs/heads refs/remotes`, `gh repo view --json url -q .url`, and `gh api graphql --hostname <host>`
+// followed by nothing but `-f key=value` pairs (key: query, owner, name or cursor) whose query is a read.
+// Anything else is described, as a write.
 export const writes = (cmd, args) => {
-  if (cmd === "git") return ["rev-parse", "for-each-ref"].includes(args[0]) ? null : `git ${args[0]}`;
+  const same = (...want) => args.length === want.length && want.every((w, i) => w === args[i]);
+  if (cmd === "git") {
+    if (same("rev-parse", "--show-toplevel")) return null;
+    return args[0] === "for-each-ref" && args.length === 4 && args[1].startsWith("--format=") && args[2] === "refs/heads" && args[3] === "refs/remotes" ? null : `git ${args.join(" ")}`;
+  }
   if (cmd !== "gh") return `${cmd} ${args[0]}`;
-  if (args[0] === "repo" && args[1] === "view") return null;
-  if (args[0] !== "api" || args[1] !== "graphql") return `gh ${args[0]} ${args[1] ?? ""}`.trim();
-  const bad = args.find(a => a === "-X" || a === "--method" || a === "-F" || a.startsWith("--method=") || /^query=[\s\S]*mutation/i.test(a));
-  return bad ? `gh api graphql ${bad.slice(0, 20)}` : null;
+  if (same("repo", "view", "--json", "url", "-q", ".url")) return null;
+  const rest = args.slice(4);
+  const pairs = rest.length > 0 && rest.length % 2 === 0 && rest.every((a, i) => i % 2 === 0 ? a === "-f" : /^(query|owner|name|cursor)=/.test(a));
+  const query = rest.find(a => a.startsWith("query="))?.slice(6) ?? "";
+  if (args[0] === "api" && args[1] === "graphql" && args[2] === "--hostname" && args[3] && pairs && /^\s*query\b/.test(query)) return null;
+  return `gh ${args.join(" ")}`.slice(0, 40).trim();
 };
 
 // A panel in a fresh window, whose folder `/a` is the repository `me/a` (on `app.host`), on this computer
@@ -99,8 +107,9 @@ export const writes = (cmd, args) => {
 export async function open({ kept = {}, ...state } = {}) {
   stored.data.clear();
   for (const [k, v] of Object.entries(kept)) stored.setItem(k, JSON.stringify(v));
+  app.violations ??= [];
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
-    commands: [], calls: [], texts: null, tips: null, violations: [], total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false }, state);
+    commands: [], calls: [], texts: null, tips: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
     const wrote = writes(cmd, args);
     if (wrote) app.violations.push(wrote);

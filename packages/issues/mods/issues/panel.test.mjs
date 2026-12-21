@@ -8,6 +8,8 @@ const { NONE } = data;
 const reads = ran => ran.filter(r => r === "gh api").length;
 
 // Nothing the panel runs writes, in any flow below: the host notes each program that isn't a read.
+// A stub that answers by itself, without the host's exec, notes the program it was asked to run the same way.
+const noted = (cmd, args) => { const wrote = writes(cmd, args); if (wrote) app.violations.push(wrote); return true; };
 afterEach(() => { assert.deepEqual(app.violations ?? [], [], "a program that writes was run"); app.violations = []; });
 
 test("out of sight, turned off or with another app in front, nothing runs; then it catches up", async () => {
@@ -65,7 +67,7 @@ test("removing a remote and refreshing clears the checkout's other folders", asy
   const p = await open({ roots: { "/a/src": "/a" } });
   app.folder = "/a/src"; await p.draw();
   const run = app.exec;
-  app.exec = (cmd, args, o) => args[0] === "repo" ? { code: 1, stdout: "", stderr: "no git remotes" } : run(cmd, args, o);
+  app.exec = (cmd, args, o) => noted(cmd, args) && args[0] === "repo" ? { code: 1, stdout: "", stderr: "no git remotes" } : run(cmd, args, o);
   p.panel.refresh(p.cx, true); await settle();
   app.folder = "/a"; await p.draw();
   assert.equal(p.panel.repo, null);
@@ -199,7 +201,7 @@ test("a read that ends after going to another project and back is shown", async 
 
 test("once GitHub refuses a repository its kept issues go, but not for an error that passes", async () => {
   const p = await open({ issues: [node(1)] }), run = app.exec;
-  const refuse = (what, error) => { app.exec = async (cmd, args, o) => args[0] === what ? { code: 1, stdout: "", stderr: error } : run(cmd, args, o); };
+  const refuse = (what, error) => { app.exec = async (cmd, args, o) => noted(cmd, args) && args[0] === what ? { code: 1, stdout: "", stderr: error } : run(cmd, args, o); };
   const state = () => [p.panel.issues.length, Boolean(p.panel.kept("me/a", null)), stored.getItem("cache").includes("me/a")];
   const old = async () => { p.panel.fetched = 0; await p.tick(); };
   for (const passing of ["dial tcp: connection refused", "gh: API rate limit exceeded (HTTP 403)"]) {
@@ -233,7 +235,7 @@ test("a repository on two machines: what one's gh read is never shown for the ot
   answer(); await settle();
   assert.deepEqual([p.panel.issues, p.panel.kept("me/a", null).issues, p.panel.kept("me/a", "box").issues].map(l => l.map(i => i.number)), [[1], [1], [3]]);
   // There with gh failing: nothing of this computer's beside the error.
-  app.machine = "other"; app.exec = async (cmd, args, o) => args[1] === "graphql" ? { code: 1, stdout: "", stderr: "not signed in" } : run(cmd, args, o);
+  app.machine = "other"; app.exec = async (cmd, args, o) => noted(cmd, args) && args[1] === "graphql" ? { code: 1, stdout: "", stderr: "not signed in" } : run(cmd, args, o);
   await p.draw();
   assert.deepEqual([p.panel.error, p.panel.issues], ["not signed in", []]);
 });
@@ -557,7 +559,7 @@ test("a denied repository drops every state's kept issues", async () => {
   p.panel.setState("all", p.cx); await settle();
   for (const state of ["open", "closed", "all"]) assert.ok(p.panel.kept("me/a", null, state), state);
   const run = app.exec;
-  app.exec = async (cmd, args, o) => args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
+  app.exec = async (cmd, args, o) => noted(cmd, args) && args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
   p.panel.refresh(p.cx, true); await settle();
   for (const state of ["open", "closed", "all"]) assert.equal(p.panel.kept("me/a", null, state), undefined, state);
   assert.deepEqual([p.panel.issues, stored.getItem("cache").includes("me/a")], [[], false]);
@@ -634,7 +636,7 @@ test("m opens nothing in a repository without milestones", async () => {
 const holding = (state, p) => {
   const run = app.exec, held = [];
   app.exec = (cmd, args, o) => args[1] === "graphql" && args.some(a => a.includes(`$cursor,states:${state}`))
-    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
+    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => { noted(cmd, args); done({ code: 1, stdout: "", stderr }); } })) : run(cmd, args, o);
   return held;
 };
 
@@ -679,7 +681,7 @@ test("a failed read of one state shows no error over another", async () => {
 test("switching state clears a shown error", async () => {
   const p = await open({ issues: [node(1)], closed: [gone(9)] });
   const run = app.exec;
-  app.exec = async (cmd, args, o) => args[1] === "graphql" ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
+  app.exec = async (cmd, args, o) => noted(cmd, args) && args[1] === "graphql" ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
   p.panel.refresh(p.cx, true); await settle();
   assert.ok(p.panel.error);
   app.exec = run;
@@ -706,7 +708,7 @@ const issueReads = () => app.calls.filter(a => a[1] === "graphql" && !isPulls(a)
 const heldBy = pred => {
   const run = app.exec, held = [];
   app.exec = (cmd, args, o) => pred(args)
-    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
+    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => { noted(cmd, args); done({ code: 1, stdout: "", stderr }); } })) : run(cmd, args, o);
   return held;
 };
 const holdingIssues = () => heldBy(args => args[1] === "graphql" && !isPulls(args));
@@ -768,7 +770,7 @@ test("a failed PRs read shows no error over the Issues tab, and switching tab cl
   const fetched = p.panel.fetched;
   held[0].fail("gh: HTTP 502"); await settle();
   assert.deepEqual([p.panel.error, p.panel.fetched, p.panel.issues.map(i => i.number)], [null, fetched, [1]]);
-  app.exec = async (cmd, args, o) => isPulls(args) ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
+  app.exec = async (cmd, args, o) => noted(cmd, args) && isPulls(args) ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
   p.panel.setTab("pulls", p.cx); p.panel.refresh(p.cx, true); await settle();
   assert.equal(p.panel.error, "gh: HTTP 502");
   p.panel.setTab("issues", p.cx);
@@ -781,7 +783,7 @@ test("a denied PRs read drops every kept list of the repository", async () => {
   p.panel.setTab("pulls", p.cx); await settle();
   for (const key of ["open", "closed", "all", "pulls"]) assert.ok(p.panel.kept("me/a", null, key), key);
   const run = app.exec;
-  app.exec = async (cmd, args, o) => args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
+  app.exec = async (cmd, args, o) => noted(cmd, args) && args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
   p.panel.refresh(p.cx, true); await settle();
   for (const key of ["open", "closed", "all", "pulls"]) assert.equal(p.panel.kept("me/a", null, key), undefined, key);
   assert.deepEqual([p.panel.pulls, stored.getItem("cache").includes("me/a")], [[], false]);
@@ -887,14 +889,40 @@ test("nothing the panel runs writes", () => {
     ["gh", ["api", "-X", "POST", "repos/a/b/issues"]], ["gh", ["api", "graphql", "-f", "query=mutation { x }"]], ["gh", ["api", "graphql", "--method", "PUT"]]]) {
     assert.ok(writes(cmd, args), `${cmd} ${args.join(" ")}`);
   }
-  for (const [cmd, args] of [["git", ["rev-parse", "--show-toplevel"]], ["git", ["for-each-ref"]], ["gh", ["repo", "view", "--json", "url"]], ["gh", ["api", "graphql", "-f", "query=query { x }", "-f", "name=a"]]]) {
+  for (const [cmd, args] of [["git", ["rev-parse", "--show-toplevel"]], ["git", ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]], ["gh", ["repo", "view", "--json", "url", "-q", ".url"]], ["gh", ["api", "graphql", "--hostname", "github.com", "-f", "query=query { x }", "-f", "name=a"]]]) {
     assert.equal(writes(cmd, args), null, `${cmd} ${args.join(" ")}`);
   }
 });
 
+test("writes() lets through only the panel's own reads", () => {
+  const q = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id}}";
+  const graphql = (...rest) => ["api", "graphql", "--hostname", "github.com", ...rest];
+  const read = ["-f", `query=${q}`, "-f", "owner=me", "-f", "name=a"];
+  for (const [cmd, args] of [["gh", graphql("-XPOST", ...read)], ["gh", graphql("--input", "f.json")], ["gh", graphql("--field", "a=1")], ["gh", graphql("-fquery=mutation{x}")],
+    ["gh", graphql("-Fn=1")], ["gh", graphql("-F", "n=1")], ["gh", graphql("-f", "query=mutation{x}")], ["gh", ["pr", "merge", "1"]], ["gh", ["api", "repos/x"]],
+    ["gh", graphql(...read, "-f", "other=1")], ["gh", ["api", "graphql", ...read]], ["git", ["rev-parse", "--show-toplevel", "extra"]], ["git", ["for-each-ref", "--delete"]], ["gh", ["repo", "view", "--web"]]]) {
+    assert.ok(writes(cmd, args), `${cmd} ${args.join(" ")}`);
+  }
+  for (const [cmd, args] of [["gh", graphql(...read)], ["gh", graphql(...read, "-f", "cursor=abc")], ["gh", graphql("-f", `query=  ${q}`, "-f", "owner=me", "-f", "name=a")],
+    ["gh", ["repo", "view", "--json", "url", "-q", ".url"]], ["git", ["rev-parse", "--show-toplevel"]],
+    ["git", ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"]]]) {
+    assert.equal(writes(cmd, args), null, `${cmd} ${args.join(" ")}`);
+  }
+});
+
+test("a write before a second open() still fails the test", async () => {
+  await open();
+  await app.exec("git", ["push"]);
+  await open();
+  assert.ok(app.violations.some(v => v.includes("git push")), String(app.violations));
+  app.violations = [];
+});
+
 test("switching to PRs out of sight reads nothing, and in sight reads", async () => {
-  const p = await open({ visible: false, issues: [node(1)], pulls: [pull(7)] });
-  p.ran();
+  // The `&& this.shown()` gate in setTab is defense in depth, redundant with go() in refresh(): a mutant without it alone survives on purpose.
+  const p = await open({ issues: [node(1)], pulls: [pull(7)] });
+  assert.equal(p.panel.repo, "me/a");
+  p.ran(); app.visible = false;
   p.panel.setTab("pulls", p.cx); await settle();
   assert.deepEqual(p.ran(), []);
   const q = await open({ issues: [node(1)], pulls: [pull(7)] });
