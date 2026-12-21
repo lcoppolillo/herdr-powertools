@@ -25,6 +25,17 @@ The GitHub issues of the project you are in (open, closed or all), in the right 
 - **Priority.** A repository that uses GitHub's own Priority field has its priority read from it (Urgent is P0, High P1, Medium P2, Low P3), and hovering the badge names the value. An issue with no value then has no priority, whatever its labels say. A repository without the field, or a GitHub host that has none, uses labels as above.
 - **Labels** show as chips in the label's own colour.
 - **In a window.** **Pop Out: Issues** in the command palette (Cmd+Alt+I on macOS, Alt+Shift+I on Windows and Linux) opens the issues of the focused terminal's project in a movable window, and the same command closes it. See [Pop Out](pop-out.md).
+- **PRs.** The **PRs** tab, next to **Issues** under the header, lists the project's open pull requests, the last changed first within each group. It reads only while it is the tab on screen, and the choice is remembered.
+
+  | Group | Holds |
+  |---|---|
+  | Failing checks | Some check on the last commit failed |
+  | Checks running | None failed, some are still going |
+  | Changes requested | Checks are fine and a reviewer asked for changes |
+  | Ready | Checks passed or there are none, and it is not a draft |
+  | Drafts | Drafts, whatever their checks say |
+
+  Each card shows its checks as a chip: `✓ 12/12` all passed, `✗ 1/14` one of fourteen failed, `● 3/14` three of fourteen still running, and `no CI` when the last commit has no checks (that is not an error). Skipped and neutral checks are not counted. Hover the chip for the counts. It also shows Draft, Approved or Changes requested, the labels and the issues it closes (`closes #12`, click to go to it). Click a card to unfold its description and the list of its checks, failed first, each opening on GitHub. **Copy for agent** and **Open on GitHub** work as for an issue. Search works here too, on the title, labels, branch, number and `@author`. Group by and the Milestone filter are for issues only. It only reads: it cannot re-run a check or merge.
 - **Search** narrows every view to the issues that match all the words typed: in the title, the labels, the issue type, the assignees or the start of the number. `#12` is that issue, or the ones whose number starts with 12 when there is no open issue 12 in the list. `@name` is an assignee. Escape or × clears it.
 - **Order in a group:** priority, then issues labelled `release`, bugs, those that hold up the most others, and the last changed.
 - **What waits on what:** `waits #12` must be done first, `→ #12` waits on this one, and `parent #12` and `sub 1/3` are GitHub's sub-issues. Click a number to go to that issue in the list. One that is not in it opens on GitHub, and so does one of another repository, shown as `waits owner/name#12`.
@@ -55,7 +66,7 @@ While it is on screen and Herdr is the active app: every five minutes, when you 
 
 After changing a project's remote, refresh once from any folder in the checkout. This updates all its folders on that machine. Until then the panel keeps reading the old repository.
 
-Up to 500 open issues are read (and for Closed, the last 100), the last changed first. With more, the line above the list says so in Open and All ("500 of 812 open", or "· first 500 of 812 read" beside the count while a milestone is chosen), and the views and the search cover those 500.
+Up to 200 open pull requests are read; with more, the line above the list says so ("200 of 230 open PRs"). Up to 500 open issues are read (and for Closed, the last 100), the last changed first. With more, the line above the list says so in Open and All ("500 of 812 open", or "· first 500 of 812 read" beside the count while a milestone is chosen), and the views and the search cover those 500.
 
 To do without it, turn **Issues** off in [Power Tools Settings → Features](powertools-settings.md).
 

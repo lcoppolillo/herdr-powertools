@@ -2,7 +2,7 @@
 // What labels say, the groups and their order, the search, and the text for an agent.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { data, app, open, node } from "../../../../docs/tests/issues-host.mjs";
+import { data, app, open, node, pull, rollup } from "../../../../docs/tests/issues-host.mjs";
 
 const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, priorityFromField, filterMilestone, NONE } = data;
 
@@ -182,4 +182,112 @@ test("the milestones of the repository come with the issues", async () => {
   const { result } = await reads([node(1, { milestone: { number: 4, title: "v4", dueOn: "2027-01-10T00:00:00Z" } })], { milestones: [ms(4, "v4", "2027-01-10T00:00:00Z"), ms(5, "Later")] });
   assert.deepEqual(result.milestones, [{ number: 4, title: "v4", due: Date.parse("2027-01-10T00:00:00Z") }, { number: 5, title: "Later", due: null }]);
   assert.deepEqual(result.issues[0].milestone, { number: 4, title: "v4", due: Date.parse("2027-01-10T00:00:00Z") });
+});
+
+
+// ---- Pull requests and their checks ----
+
+const { checksOf, checksLabel, fetchPulls, searchPulls, pullGroups } = data;
+const pulls = async (list, { total = null, more = false, go } = {}) => {
+  await open({ pulls: list, pullsTotal: total, pullsMore: more });
+  app.calls.length = 0;
+  return fetchPulls("me/a", "/a", null, go);
+};
+
+test("checks roll up, skipped ones left out", () => {
+  const cases = [
+    [{ SUCCESS: 12, SKIPPED: 2 }, {}, "✓ 12/12", "passed"],
+    [{ FAILURE: 1, SUCCESS: 13 }, {}, "✗ 1/14", "failed"],
+    [{ IN_PROGRESS: 3, SUCCESS: 11 }, {}, "● 3/14", "running"],
+    [{ FAILURE: 1, IN_PROGRESS: 2, SUCCESS: 11 }, {}, "✗ 1/14", "failed"],
+    [{}, { ERROR: 1, SUCCESS: 1 }, "✗ 1/2", "failed"],
+    [{ SKIPPED: 3 }, {}, "no CI", "none"],
+  ];
+  for (const [runs, contexts, label, state] of cases) {
+    const c = checksOf(rollup({ runs, contexts }));
+    assert.equal(checksLabel(c), label, label);
+    assert.equal(c.state, state, label);
+  }
+});
+
+test("the runs of a check rollup list failed ones first, then running, then the rest", () => {
+  const c = checksOf(rollup({ runs: { SUCCESS: 1, FAILURE: 1, IN_PROGRESS: 1, SKIPPED: 1 }, contexts: { PENDING: 1 }, nodes: [
+    { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://x/1" },
+    { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SKIPPED", detailsUrl: "https://x/2" },
+    { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://x/3" },
+    { __typename: "CheckRun", name: "e2e", status: "IN_PROGRESS", conclusion: null, detailsUrl: "https://x/4" },
+    { __typename: "StatusContext", context: "deploy", state: "PENDING", targetUrl: "https://x/5" },
+  ] }));
+  assert.deepEqual(c.runs.map(r => [r.name, r.result, r.url]), [["test", "failed", "https://x/3"], ["e2e", "running", "https://x/4"],
+    ["deploy", "running", "https://x/5"], ["build", "passed", "https://x/1"], ["lint", "skipped", "https://x/2"]]);
+});
+
+test("a pull request without checks has no CI, and that is no error", async () => {
+  for (const list of [[pull(1, { checks: null })], [pull(2)]]) {
+    const { pulls: read } = await pulls(list);
+    assert.equal(read[0].checks.total, 0);
+    assert.equal(read[0].checks.state, "none");
+    assert.equal(checksLabel(read[0].checks), "no CI");
+  }
+  assert.deepEqual(checksOf(null).runs, []);
+});
+
+test("fetchPulls asks only for open pull requests, with the host and -f", async () => {
+  await pulls([pull(1)]);
+  const calls = app.calls.filter(a => a[0] === "api");
+  assert.equal(calls.length, 1);
+  const args = calls[0];
+  assert.ok(args.includes("graphql") && args.includes("--hostname") && args[args.indexOf("--hostname") + 1] === "github.com");
+  const query = args.find(a => a.startsWith("query="));
+  assert.match(query, /pullRequests\(/);
+  assert.match(query, /states:OPEN/);
+  assert.ok(args.includes("owner=me") && args.includes("name=a"));
+  for (const k of ["owner=me", "name=a"]) assert.equal(args[args.indexOf(k) - 1], "-f");
+  assert.ok(!args.includes("-F"));
+});
+
+test("fetchPulls stops at four pages and says how many are open", async () => {
+  const list = Array.from({ length: 50 }, (_, k) => pull(k + 1));
+  const result = await pulls(list, { total: 230, more: true });
+  assert.equal(app.calls.filter(a => a[0] === "api").length, 4);
+  assert.deepEqual([result.pulls.length, result.total], [200, 230]);
+  let asked = 0;
+  assert.equal(await pulls(list, { total: 230, more: true, go: () => ++asked < 1 }), null);
+  assert.equal(app.calls.filter(a => a[0] === "api").length, 1);
+});
+
+test("pull requests normalize review, draft and what they close", async () => {
+  const closes = [{ number: 5, title: "five", url: "https://x/5", repository: { nameWithOwner: "me/a" } }, { number: 9, title: "nine", url: "https://x/9", repository: { nameWithOwner: "me/other" } }];
+  const { pulls: read } = await pulls([pull(1, { review: "CHANGES_REQUESTED", draft: true, closes, author: "ana", branch: "fix/x", names: ["bug"] }),
+    pull(2, { review: "APPROVED", author: null }), pull(3, { review: "REVIEW_REQUIRED" }), pull(4)]);
+  const [a, b, c, d] = read;
+  assert.deepEqual([a.review, a.draft, a.author, a.branch, a.names], ["changes", true, "ana", "fix/x", ["bug"]]);
+  assert.deepEqual([b.review, b.draft, c.review, d.review], ["approved", false, "required", null]);
+  assert.deepEqual(a.closes.map(x => [x.number, x.elsewhere]), [[5, null], [9, "me/other"]]);
+  assert.equal(b.author, null);
+});
+
+test("pull request groups", async () => {
+  const failing = rollup({ runs: { FAILURE: 1, SUCCESS: 2 } }), running = rollup({ runs: { IN_PROGRESS: 1 } }), ok = rollup({ runs: { SUCCESS: 3 } });
+  const { pulls: read } = await pulls([
+    pull(1, { checks: failing }), pull(2, { checks: running }), pull(3, { review: "CHANGES_REQUESTED", checks: ok }),
+    pull(4, { review: "APPROVED" }), pull(5, { draft: true, checks: failing }), pull(6, { checks: ok })]);
+  const groups = pullGroups(read);
+  assert.deepEqual(groups.map(g => [g.id, g.title, g.pulls.map(p => p.number)]), [["failing", "Failing checks", [1]], ["running", "Checks running", [2]],
+    ["changes", "Changes requested", [3]], ["ready", "Ready", [6, 4]], ["drafts", "Drafts", [5]]]);
+  assert.deepEqual(pullGroups([read[3]]).map(g => g.id), ["ready"]);
+});
+
+test("searchPulls: the number, the author, the title, the branch and labels", async () => {
+  const { pulls: read } = await pulls([pull(12, { title: "Cache tiles", author: "ana", branch: "feat/tiles" }), pull(120, { title: "Clock", author: "bo", names: ["bug"] }), pull(3, { title: "Docs", author: null })]);
+  for (const [text, want] of [["", [12, 120, 3]], ["#12", [12]], ["@ana", [12]], ["@bo", [120]], ["feat", [12]], ["bug", [120]], ["clock", [120]], ["zzz", []]]) {
+    assert.deepEqual(searchPulls(read, text).map(p => p.number), want, `search "${text}"`);
+  }
+});
+
+test("the text for an agent names a pull request as one, without control characters", () => {
+  const p = { number: 7, title: "Fix\u001b[201~ it", url: "https://github.com/me/a/pull/7", body: "One\r\nTwo\u0003\u009b" };
+  assert.equal(forAgent("me/a", p, "pr"), "GitHub pull request me/a#7: Fix[201~ it\nhttps://github.com/me/a/pull/7\n\nOne\nTwo");
+  assert.ok(!/[\u001b\u009b\u0003]/.test(forAgent("me/a", p, "pr")));
+  assert.match(forAgent("me/a", p), /^GitHub issue /);
 });

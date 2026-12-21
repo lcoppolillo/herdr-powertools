@@ -11,6 +11,7 @@ import { exec } from "herdr";
 const TIMEOUT = 30000;
 const HOST = "github.com";
 const PAGES = 5;
+const PULL_PAGES = 4;
 
 // As many of each as GitHub lets an issue have (10 assignees, 100 labels, 50 issues a relation), so
 // that nothing goes missing unsaid: a blocker left out would make a blocked issue look ready.
@@ -37,6 +38,15 @@ blocking(first:50){nodes{number state title url repository{nameWithOwner}}}
 parent{number title state url repository{nameWithOwner}}
 subIssuesSummary{total completed}
 }}}}`;
+
+// The arguments of one `gh api graphql` read. `-f`, never `-F`, which sends a repository called `2048` as a
+// number and is refused. The host is always named: without it `gh api` asks its default one, whatever
+// the checkout's is.
+const graphqlArgs = (host, q, owner, name, cursor) => {
+  const args = ["api", "graphql", "--hostname", host, "-f", `query=${q}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
+  if (cursor) args.push("-f", `cursor=${cursor}`);
+  return args;
+};
 
 // The GitHub repository of a git root: `owner/name`, with the host before it when that isn't github.com
 // (`git.example.com/owner/name`, as `gh` writes it), or null (with gh's error) when it is not on GitHub.
@@ -67,13 +77,7 @@ export async function fetchIssues(repo, root, on, go = () => true, { state = "op
     for (let page = 0; page < (states === "open" ? PAGES : 1); page++) {
       if (!first && !go()) return null;
       first = false;
-      // `-f`, never `-F`, which sends a repository called `2048` as a number and is refused.
-      // The host is always named: without it `gh api` asks its default one, whatever the checkout's is.
-      const run = () => {
-        const args = ["api", "graphql", "--hostname", host, "-f", `query=${query(STATES[states], fields)}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
-        if (cursor) args.push("-f", `cursor=${cursor}`);
-        return exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
-      };
+      const run = () => exec("gh", graphqlArgs(host, query(STATES[states], fields), owner, name, cursor), { cwd: root, on, timeout: TIMEOUT });
       let r = await run();
       // A host that predates issue fields (an old GitHub Enterprise Server) refuses the block with a
       // schema error: read the same page without it, and go on without it, rather than lose the list.
@@ -323,9 +327,119 @@ const hasOpenSubIssues = i => Boolean(i.sub && i.sub.completed < i.sub.total);
 // An issue as text for an agent's prompt. Anyone can write an issue on a public repository, and this
 // is pasted into a terminal: control characters go, since an escape sequence could end the paste
 // early and have the rest taken as typed.
-export function forAgent(repo, i) {
+export function forAgent(repo, i, kind = "issue") {
   const clean = s => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
-  return [`GitHub issue ${repo}#${i.number}: ${clean(i.title)}\n${i.url}`, clean(i.body).trim() || "(No description.)"].join("\n\n");
+  return [`GitHub ${kind === "pr" ? "pull request" : "issue"} ${repo}#${i.number}: ${clean(i.title)}\n${i.url}`, clean(i.body).trim() || "(No description.)"].join("\n\n");
+}
+
+// ---- Pull requests and their checks ----
+
+const CHECKS = "commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount checkRunCountsByState{state count} statusContextCountsByState{state count} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}";
+
+const pullQuery = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+nameWithOwner
+pullRequests(first:50,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
+totalCount pageInfo{hasNextPage endCursor}
+nodes{number title url body isDraft reviewDecision headRefName updatedAt
+author{login}
+milestone{number title dueOn}
+labels(first:100){nodes{name color}}
+assignees(first:10){nodes{login}}
+closingIssuesReferences(first:50){nodes{number title url repository{nameWithOwner}}}
+${CHECKS}
+}}}}`;
+
+// The open pull requests (the last changed, at most four pages of 50) and how many are open in all
+// (`total`). `go()` is asked before each page after the first: once it says no, nothing more is run and
+// the answer is null.
+export async function fetchPulls(repo, root, on, go = () => true) {
+  const [name, owner, host = HOST] = repo.split("/").reverse();
+  const all = [];
+  let total = 0, cursor = null;
+  for (let page = 0; page < PULL_PAGES; page++) {
+    if (page && !go()) return null;
+    const r = await exec("gh", graphqlArgs(host, pullQuery, owner, name, cursor), { cwd: root, on, timeout: TIMEOUT });
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+    const { pullRequests, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
+    if (!pullRequests) throw new Error("GitHub returned no pull requests");
+    all.push(...pullRequests.nodes.map(n => normalizePull(n, nameWithOwner)));
+    total = pullRequests.totalCount;
+    if (!pullRequests.pageInfo.hasNextPage) break;
+    cursor = pullRequests.pageInfo.endCursor;
+  }
+  return { pulls: all, total };
+}
+
+const REVIEWS = { APPROVED: "approved", CHANGES_REQUESTED: "changes", REVIEW_REQUIRED: "required" };
+
+function normalizePull(n, own) {
+  const labels = n.labels.nodes.map(l => ({ name: l.name, color: `#${l.color}` }));
+  return {
+    number: n.number,
+    title: n.title,
+    url: n.url,
+    body: (n.body ?? "").trim(),
+    draft: Boolean(n.isDraft),
+    review: REVIEWS[n.reviewDecision] ?? null,
+    author: n.author?.login ?? null,
+    branch: n.headRefName,
+    updated: Date.parse(n.updatedAt),
+    milestone: n.milestone ? { number: n.milestone.number, title: n.milestone.title, due: dueOf(n.milestone.dueOn) } : null,
+    labels,
+    names: labels.map(l => l.name),
+    assignees: n.assignees.nodes.map(a => a.login),
+    closes: n.closingIssuesReferences.nodes.map(d => related(d, own)),
+    checks: checksOf(n.commits?.nodes[0]?.commit?.statusCheckRollup ?? null),
+  };
+}
+
+// What counts as a check that failed, is still going, or passed. Skipped, neutral and stale ones, and
+// completed ones with no conclusion, are none of them and stay out of the total.
+const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"];
+const RUNNING = ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED", "EXPECTED"];
+const resultOf = state => FAILED.includes(state) ? "failed" : RUNNING.includes(state) ? "running" : state === "SUCCESS" ? "passed" : "skipped";
+
+// The checks of a commit, from GitHub's counts by state (`rollup` is its statusCheckRollup, or null when
+// it has no checks): how many passed, failed or are running, the total of those, and what the first 100
+// listed (failed first, then running, then the rest).
+export function checksOf(rollup) {
+  const counts = { passed: 0, failed: 0, running: 0 };
+  const c = rollup?.contexts;
+  for (const { state, count } of [...c?.checkRunCountsByState ?? [], ...c?.statusContextCountsByState ?? []]) {
+    const result = resultOf(state);
+    if (result !== "skipped") counts[result] += count;
+  }
+  const runs = (c?.nodes ?? []).map(x => x.__typename === "StatusContext"
+    ? { name: x.context, result: resultOf(x.state), url: x.targetUrl ?? null }
+    : { name: x.name, result: x.status === "COMPLETED" ? resultOf(x.conclusion) : "running", url: x.detailsUrl ?? null });
+  const rank = r => ["failed", "running"].indexOf(r.result) < 0 ? 2 : ["failed", "running"].indexOf(r.result);
+  runs.sort((a, b) => rank(a) - rank(b));
+  const total = counts.passed + counts.failed + counts.running;
+  const state = counts.failed ? "failed" : counts.running ? "running" : counts.passed ? "passed" : "none";
+  return { state, ...counts, total, runs };
+}
+
+export function checksLabel({ state, passed, failed, running, total }) {
+  return state === "failed" ? `✗ ${failed}/${total}` : state === "running" ? `● ${running}/${total}` : state === "passed" ? `✓ ${passed}/${total}` : "no CI";
+}
+
+// The pull requests that match every word typed, as `search()` does for issues: in the title, a label or
+// the branch, or at the start of the number; `#12` is that pull request, `@name` its author.
+export function searchPulls(pulls, text) {
+  const as = pulls.map(p => ({ number: p.number, title: p.title, names: [...p.names, p.branch], assignees: p.author ? [p.author] : [], issueType: null, milestone: null, pull: p }));
+  return search(as, text).map(x => x.pull);
+}
+
+// What asks for attention first: failing checks, running ones, changes requested, then what is ready,
+// and the drafts, whatever their checks say. Empty groups are left out; each is the last changed first.
+export function pullGroups(pulls) {
+  const groups = [["failing", "Failing checks"], ["running", "Checks running"], ["changes", "Changes requested"], ["ready", "Ready"], ["drafts", "Drafts"]]
+    .map(([id, title]) => ({ id, title, pulls: [] }));
+  const at = id => groups.find(g => g.id === id).pulls;
+  for (const p of [...pulls].sort((a, b) => b.updated - a.updated)) {
+    at(p.draft ? "drafts" : p.checks.state === "failed" ? "failing" : p.checks.state === "running" ? "running" : p.review === "changes" ? "changes" : "ready").push(p);
+  }
+  return groups.filter(g => g.pulls.length);
 }
 
 export function ago(ms) {

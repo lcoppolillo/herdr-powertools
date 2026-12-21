@@ -2,7 +2,7 @@
 // When the panel reads, what it remembers, and its keys. The stand-ins are in docs/tests/issues-host.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { app, data, node, open, related, settle, stored, tree } from "../../../../docs/tests/issues-host.mjs";
+import { app, data, node, open, pull, related, rollup, settle, stored, tree } from "../../../../docs/tests/issues-host.mjs";
 
 const { NONE } = data;
 const reads = ran => ran.filter(r => r === "gh api").length;
@@ -692,4 +692,132 @@ test("an open list cut at the read limit says so in All and with a milestone", a
   p.panel.setState("open", p.cx); await settle();
   p.panel.setMilestone(1, p.cx);
   assert.ok((await says(p)).some(t => t.startsWith("5 open · first 10 of 812 read")), (await says(p)).join("|"));
+});
+
+// ---- Pull requests and their checks ----
+
+const isPulls = args => args[1] === "graphql" && args.some(a => a.includes("pullRequests("));
+const pullReads = () => app.calls.filter(isPulls).length;
+const issueReads = () => app.calls.filter(a => a[1] === "graphql" && !isPulls(a)).length;
+// A read of issues (never of pull requests) that waits for the test.
+const holdingIssues = () => {
+  const run = app.exec, held = [];
+  app.exec = (cmd, args, o) => args[1] === "graphql" && !isPulls(args)
+    ? new Promise(done => held.push({ fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
+  return held;
+};
+const holdingPulls = () => {
+  const run = app.exec, held = [];
+  app.exec = (cmd, args, o) => isPulls(args)
+    ? new Promise(done => held.push({ fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
+  return held;
+};
+const failing = rollup({ runs: { FAILURE: 1, SUCCESS: 13 } });
+
+test("the PRs tab reads pull requests, and the Issues tab never does", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7, { checks: failing })] });
+  await p.draw(); await p.tick(); await p.tick(); await p.draw();
+  assert.equal(pullReads(), 0, "Issues: no pull request query");
+  app.calls.length = 0;
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.deepEqual([pullReads(), issueReads()], [1, 0]);
+  assert.deepEqual(p.panel.pulls.map(x => x.number), [7]);
+  assert.equal(stored.getItem("tab"), '"pulls"');
+});
+
+test("an out-of-sight panel doesn't read the PRs tab", async () => {
+  const p = await open({ kept: { tab: "pulls" }, visible: false, pulls: [pull(7)] });
+  await p.draw(); await p.tick();
+  assert.deepEqual(p.ran(), []);
+  app.visible = true;
+  await p.draw();
+  assert.equal(pullReads(), 1);
+  assert.equal(issueReads(), 0);
+});
+
+test("switching tabs shows the kept list without reading when it is fresh", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7)] });
+  p.panel.setTab("pulls", p.cx); await settle();
+  p.ran();
+  p.panel.setTab("issues", p.cx); await settle();
+  assert.deepEqual([p.ran(), p.panel.issues.map(i => i.number), p.panel.pulls], [[], [1], []]);
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.deepEqual([p.ran(), p.panel.pulls.map(x => x.number)], [[], [7]]);
+});
+
+test("a denied older issues read leaves a newer shown PRs read alone", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7)] });
+  const held = holdingIssues();
+  p.panel.refresh(p.cx, true); await settle();
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.deepEqual(p.panel.pulls.map(x => x.number), [7]);
+  held[0].fail("gh: Bad credentials (HTTP 401)"); await settle();
+  assert.deepEqual([p.panel.pulls.map(x => x.number), p.panel.error], [[7], null]);
+  assert.ok(p.panel.kept("me/a", null, "pulls"), "its kept list stays");
+});
+
+test("a failed PRs read shows no error over the Issues tab, and switching tab clears an error", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7)] });
+  const run = app.exec;
+  p.panel.setTab("pulls", p.cx); await settle();
+  p.panel.setTab("issues", p.cx);
+  p.panel.kept("me/a", null, "pulls").fetched = 0;
+  const held = holdingPulls();
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.equal(held.length, 1, "an old PRs list is read again");
+  p.panel.setTab("issues", p.cx);
+  const fetched = p.panel.fetched;
+  held[0].fail("gh: HTTP 502"); await settle();
+  assert.deepEqual([p.panel.error, p.panel.fetched, p.panel.issues.map(i => i.number)], [null, fetched, [1]]);
+  app.exec = async (cmd, args, o) => isPulls(args) ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
+  p.panel.setTab("pulls", p.cx); p.panel.refresh(p.cx, true); await settle();
+  assert.equal(p.panel.error, "gh: HTTP 502");
+  p.panel.setTab("issues", p.cx);
+  assert.equal(p.panel.error, null);
+});
+
+test("a denied PRs read drops every kept list of the repository", async () => {
+  const p = await open({ issues: [node(1)], closed: [], pulls: [pull(7)] });
+  for (const state of ["closed", "all"]) { p.panel.setState(state, p.cx); await settle(); }
+  p.panel.setTab("pulls", p.cx); await settle();
+  for (const key of ["open", "closed", "all", "pulls"]) assert.ok(p.panel.kept("me/a", null, key), key);
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  for (const key of ["open", "closed", "all", "pulls"]) assert.equal(p.panel.kept("me/a", null, key), undefined, key);
+  assert.deepEqual([p.panel.pulls, stored.getItem("cache").includes("me/a")], [[], false]);
+});
+
+test("the PR row shows its checks and the cap", async () => {
+  const p = await open({ kept: { tab: "pulls" }, pulls: [pull(1, { checks: failing }), pull(2, { checks: null }), pull(3, { checks: rollup({ runs: { IN_PROGRESS: 3, SUCCESS: 11 } }), draft: true })] });
+  const texts = await says(p);
+  for (const want of ["✗ 1/14", "no CI", "● 3/14", "Draft", "3 open PRs · 1 failing", "Failing checks", "Drafts"]) assert.ok(texts.includes(want) || texts.some(t => t.startsWith(want)), `${want} in ${texts.join("|")}`);
+  const q = await open({ kept: { tab: "pulls" }, pulls: Array.from({ length: 200 }, (_, k) => pull(k + 1, { checks: null })), pullsTotal: 230 });
+  assert.ok((await says(q)).some(t => t.includes("200 of 230 open PRs")));
+  const none = await open({ kept: { tab: "pulls" } });
+  assert.ok((await says(none)).includes("No open pull requests"));
+});
+
+test("on the PRs tab g and m do nothing, and the rows are the groups and their pull requests", async () => {
+  const p = await open({ kept: { tab: "pulls" }, pulls: [pull(1, { checks: failing }), pull(2, { checks: null })] });
+  await p.draw();
+  assert.deepEqual(p.panel.rows().map(r => [r.g.id, r.i?.number ?? null]), [["failing", null], ["failing", 1], ["ready", null], ["ready", 2]]);
+  p.panel.handle.focus();
+  for (const key of ["g", "m"]) p.panel.listKey({ key, modifiers: {} }, p.cx);
+  assert.deepEqual([p.panel.menu, p.panel.msMenu], [null, null]);
+  p.panel.toggle("ready", p.cx);
+  assert.deepEqual(p.panel.rows().map(r => r.i?.number ?? null), [null, 1, null]);
+  assert.deepEqual([...p.panel.collapsed], ["pulls:ready"]);
+});
+
+test("the kept lists stay under 900 KiB with PRs", async () => {
+  const big = k => node(k, { body: "x".repeat(4000) });
+  const p = await open({ issues: Array.from({ length: 100 }, (_, k) => big(k + 1)), pulls: Array.from({ length: 100 }, (_, k) => pull(k + 1, { body: "x".repeat(4000) })) });
+  for (const tab of ["issues", "pulls"]) {
+    if (tab === "pulls") p.panel.setTab("pulls", p.cx);
+    for (const folder of ["/r1", "/r2", "/r3", "/r4"]) { app.folder = folder; await p.draw(); }
+  }
+  const size = new TextEncoder().encode(stored.getItem("cache")).length;
+  assert.ok(size <= 900 << 10, `${size} bytes`);
+  assert.ok(p.panel.kept("me/r4", null, "pulls"), "the newest is kept");
 });

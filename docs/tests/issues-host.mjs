@@ -67,6 +67,20 @@ export const node = (number, { title = `t${number}`, names = [], ...more } = {})
   createdAt: "2026-01-01", updatedAt: `2026-01-0${number}`, comments: { totalCount: 0 }, assignees: { nodes: [] },
   labels: { nodes: names.map(name => ({ name, color: "000000" })) }, blockedBy: { nodes: [] }, blocking: { nodes: [] }, ...more });
 
+// A pull request as GitHub answers it. `checks` is a `rollup()`, or null for a commit with no checks;
+// left out, the pull request has no commits at all. `review` is the raw reviewDecision.
+export const pull = (number, { title = `t${number}`, names = [], draft = false, review = null, author = "ana", branch = `b${number}`, closes = [], checks, ...more } = {}) => ({ number, title,
+  url: `https://x/pull/${number}`, body: "", isDraft: draft, reviewDecision: review, headRefName: branch, updatedAt: `2026-01-${String(number % 28 + 1).padStart(2, "0")}`,
+  author: author && { login: author }, milestone: null, labels: { nodes: names.map(name => ({ name, color: "000000" })) }, assignees: { nodes: [] },
+  closingIssuesReferences: { nodes: closes }, commits: { nodes: checks === undefined ? [] : [{ commit: { statusCheckRollup: checks } }] }, ...more });
+
+// The checks of a commit: `runs` and `contexts` are counts by state ({ SUCCESS: 12, SKIPPED: 2 }), `nodes` what is listed.
+export const rollup = ({ runs = {}, contexts = {}, nodes = [] } = {}) => {
+  const counts = o => Object.entries(o).map(([state, count]) => ({ state, count }));
+  const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
+  return { state: "SUCCESS", contexts: { totalCount: sum(runs) + sum(contexts), checkRunCountsByState: counts(runs), statusContextCountsByState: counts(contexts), nodes } };
+};
+
 // A panel in a fresh window, whose folder `/a` is the repository `me/a` (on `app.host`), on this computer
 // unless `app.machine` names another. A folder's git root is itself, or what `app.roots` says. `ran()` lists the programs
 // run since it was last asked, `draw()` renders and `tick()` is the panel's timer.
@@ -74,11 +88,13 @@ export async function open({ kept = {}, ...state } = {}) {
   stored.data.clear();
   for (const [k, v] of Object.entries(kept)) stored.setItem(k, JSON.stringify(v));
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
-    commands: [], calls: [], texts: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null }, state);
+    commands: [], calls: [], texts: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
     const closed = args.some(a => a.includes("states:CLOSED")), list = closed ? app.closed : app.issues;
-    const out = args[0] === "rev-parse" ? app.roots[cwd] ?? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `https://${app.host}/${app.repos[cwd] ?? `me${cwd}`}`
+    const pulling = args.some(a => a.includes("pullRequests("));
+    const out = pulling ? JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), pullRequests: { totalCount: app.pullsTotal ?? app.pulls.length, pageInfo: { hasNextPage: app.pullsMore, endCursor: "next" }, nodes: app.pulls } } } })
+      : args[0] === "rev-parse" ? app.roots[cwd] ?? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `https://${app.host}/${app.repos[cwd] ?? `me${cwd}`}`
       : JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), labels: { nodes: app.labels.map(name => ({ name })) }, milestones: { nodes: app.milestones }, issues: { totalCount: (closed ? app.closedTotal : null) ?? app.total ?? list.length, pageInfo: { hasNextPage: app.more && !closed, endCursor: "next" }, nodes: list } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
