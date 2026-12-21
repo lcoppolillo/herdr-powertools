@@ -1,4 +1,4 @@
-// The Issues panel: the open GitHub issues of the repository the focused pane is in, grouped by
+// The Issues panel: the GitHub issues (open, closed or all) of the repository the focused pane is in, grouped by
 // priority, flow, area or type, with what blocks what, and a PRs tab with its open pull requests and
 // their checks. It only reads: nothing here writes to GitHub.
 //
@@ -279,8 +279,8 @@ export default class Issues extends View {
         const from = source(repo, on, list);
         if (turn <= (this.newest.get(from) ?? 0)) return;
         this.newest.set(from, turn);
-        if (pulling) this.keepPulls(from, read.pulls, fetched, read.total);
-        else this.keep(from, read.issues, fetched, read.ranked, read.openTotal, read.milestones);
+        this.stash(from, pulling ? { pulls: read.pulls, fetched, total: read.total }
+          : { issues: read.issues, fetched, ranked: read.ranked, openTotal: read.openTotal, milestones: read.milestones ?? [] });
         // Shown whenever its repository and list are, also when the panel went to another one and came back meanwhile.
         if (source(this.repo, this.on, this.shownKey()) !== from) return;
         if (pulling) {
@@ -351,15 +351,7 @@ export default class Issues extends View {
     return this.cache.get(source(repo, on, key));
   }
 
-  // Keep a repository's issues for the next switch; the oldest go when there are too many.
-  keep(from, issues, fetched, ranked, openTotal, milestones = []) {
-    this.stash(from, { issues, fetched, ranked, openTotal, milestones });
-  }
-
-  keepPulls(from, pulls, fetched, total) {
-    this.stash(from, { pulls, fetched, total });
-  }
-
+  // Keep a repository's list for the next switch; the oldest go when there are too many.
   stash(from, entry) {
     this.cache.delete(from);
     this.cache.set(from, entry);
@@ -406,6 +398,8 @@ export default class Issues extends View {
     store("tab", JSON.stringify(tab));
     const kept = this.repo ? this.kept(this.repo, this.on, this.shownKey()) : null;
     this.load(kept);
+    // A repository first shown on the PRs tab has not settled its starting view yet.
+    if (kept?.ranked !== undefined) this.startOn(kept.ranked);
     if (this.repo) this.error = null;
     this.milestone = null; this.menu = null; this.msMenu = null; this.expanded.clear(); this.cursor = null; this.foldedInSearch.clear();
     this.scroll.scroll_to_item(0);
@@ -525,7 +519,8 @@ export default class Issues extends View {
   searchField(t) {
     return h_flex().id("issues-search").flex_1().min_w(0).h(24).px(7).gap(5).items_center().rounded(6).border_1()
       .border_color(this.querying ? t.accent : t.input).bg(t.background).cursor_text()
-      .tooltip("Search titles, numbers, labels and assignees (#12 for a number, @name for an assignee)")
+      .tooltip(this.tab === "pulls" ? "Search titles, numbers, labels and branches (#12 for a number, @name for an author)"
+        : "Search titles, numbers, labels and assignees (#12 for a number, @name for an assignee)")
       .on_click(() => this.query.focus())
       .on_key_down((e, cx) => { if (this.searchKey(e.key, cx)) cx.stop_propagation(); })
       .child(svg("mods/workspace-chrome/search.svg").flex_none().size(11).text_color(t.dim))
@@ -540,18 +535,23 @@ export default class Issues extends View {
   // places are the list's children, so an index here is one to scroll to.
   rows() {
     const folded = this.folded(), out = [];
-    if (this.tab === "pulls") {
-      for (const g of pullGroups(searchPulls(this.pulls, this.query.value()))) {
-        out.push({ g });
-        if (!folded.has(this.foldKey(g.id))) for (const i of g.pulls) out.push({ g, i });
-      }
-      return out;
-    }
-    for (const g of grouped(this.shownView, search(this.listed(), this.query.value()))) {
+    const groups = this.tab === "pulls" ? pullGroups(searchPulls(this.pulls, this.query.value())) : grouped(this.shownView, search(this.listed(), this.query.value()));
+    for (const g of groups) {
       out.push({ g });
-      if (!folded.has(`${this.shownView}:${g.id}`)) for (const i of g.issues) out.push({ g, i });
+      if (!folded.has(this.foldKey(g.id))) for (const i of g.issues) out.push({ g, i });
     }
     return out;
+  }
+
+  // The views the Group by menu offers for these issues. Area only for a repository whose issues have
+  // areas, Milestone only when an issue has one.
+  viewsOf(issues) {
+    return VIEWS.filter(v => v.id === "area" ? issues.some(i => i.areas.length) : v.id === "milestone" ? issues.some(i => i.milestone) : true);
+  }
+
+  // The view shown: the chosen one if those offer it, else the starting one.
+  viewOf(views) {
+    return views.some(v => v.id === this.view) ? this.view : this.start ?? "priority";
   }
 
   // A group's fold, as it is saved: `view:group` for issues, `pulls:group` for the PRs.
@@ -834,7 +834,8 @@ export default class Issues extends View {
 
   // The unfolded part of a card: what to do with the issue, and its body as Markdown.
   // Clicks in here don't fold the card, so the text can be selected and its links followed.
-  body(i, t) {
+  // `extra` goes between the buttons and the description (a pull request's checks).
+  body(i, t, extra = null) {
     return v_flex().id(`body-${i.number}`).mt(2).pt(8).gap(8).border_t(1).border_color(t.border).cursor_default()
       .on_click((_e, cx) => cx.stop_propagation())
       // Above the body, which can be long: in reach as soon as the card unfolds.
@@ -842,6 +843,7 @@ export default class Issues extends View {
         .child(this.chip(`copy-${i.number}`, this.copied?.number === i.number ? "Copied" : "Copy for agent", t.accent, t,
           { strong: true, tip: "Copy the title, description and URL, to paste into an agent's prompt (C)", click: cx => this.copyForAgent(i, cx) }))
         .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, tip: "Open in the browser (O)", click: cx => this.open(i.url, cx) })))
+      .when(Boolean(extra), el => el.child(extra))
       .child(i.body
         ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-${i.number}`, i.body).selectable(true)
             .on_link_click((url, cx) => this.open(url, cx)))
@@ -852,15 +854,18 @@ export default class Issues extends View {
   jumpFromPull(d, cx) {
     if (d.elsewhere || !this.kept(this.repo, this.on, this.state)?.issues.some(i => i.number === d.number)) return this.open(d.url, cx);
     this.setTab("issues", cx);
-    this.shownView ??= this.view ?? this.start ?? "priority";
+    // The view the Issues tab is going to draw, from its issues, which are on screen now.
+    this.shownView = this.viewOf(this.viewsOf(this.issues));
     this.jump(d, cx);
   }
 
   // A pull request's card: the same frame as an issue's, with its checks, review and what it closes.
   pullRow(g, p, t) {
-    const color = { failed: t.blocked, running: t.working, passed: t.done, none: t.dim }[p.checks.state];
+    const color = { failed: t.blocked, running: t.working, passed: t.done, none: t.dim, skipped: t.dim }[p.checks.state];
+    const { state, skipped } = p.checks;
     const chips = [this.chip(`checks-${p.number}`, checksLabel(p.checks), color, t,
-      { strong: p.checks.state !== "none", tip: p.checks.state === "none" ? "No checks on the last commit" : `${p.checks.passed} passed · ${p.checks.failed} failed · ${p.checks.running} running` })];
+      { strong: state !== "none" && state !== "skipped",
+        tip: state === "none" ? "No checks on the last commit" : state === "skipped" ? `All ${skipped} check${skipped === 1 ? "" : "s"} skipped` : `${p.checks.passed} passed · ${p.checks.failed} failed · ${p.checks.running} running` })];
     if (p.draft) chips.push(this.chip(`draft-${p.number}`, "Draft", t.muted, t));
     if (p.review === "approved") chips.push(this.chip(`review-${p.number}`, "Approved", t.done, t, { strong: true }));
     if (p.review === "changes") chips.push(this.chip(`review-${p.number}`, "Changes requested", t.blocked, t, { strong: true }));
@@ -883,27 +888,17 @@ export default class Issues extends View {
       .when(open, el => el.child(this.pullBody(p, t)));
   }
 
-  // The unfolded part of a pull request: what to do with it, its checks (a click opens one), its body.
+  // The unfolded part of a pull request: the card's body, with its checks (a click opens one) above the description.
   pullBody(p, t) {
     const glyph = { failed: ["✗", t.blocked], running: ["●", t.working], passed: ["✓", t.done], skipped: ["–", t.dim] };
-    return v_flex().id(`pbody-${p.number}`).mt(2).pt(8).gap(8).border_t(1).border_color(t.border).cursor_default()
-      .on_click((_e, cx) => cx.stop_propagation())
-      .child(h_flex().flex_wrap().gap(6)
-        .child(this.chip(`pcopy-${p.number}`, this.copied?.number === p.number ? "Copied" : "Copy for agent", t.accent, t,
-          { strong: true, tip: "Copy the title, description and URL, to paste into an agent's prompt (C)", click: cx => this.copyForAgent(p, cx) }))
-        .child(this.chip(`pgh-${p.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, tip: "Open in the browser (O)", click: cx => this.open(p.url, cx) })))
-      .child(v_flex().gap(2)
-        .when(p.checks.runs.length === 0, el => el.child(div().text_size(11.5).text_color(t.dim).child("No checks")))
-        .children(p.checks.runs.map((r, k) => h_flex().id(`check-${p.number}-${k}`).gap(6).items_center().h(20).px(4).rounded(4).text_size(11.5)
-          .when(Boolean(r.url), el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => this.open(r.url, cx)))
-          .child(div().flex_none().w(12).text_color(glyph[r.result][1]).child(glyph[r.result][0]))
-          .child(div().flex_1().min_w(0).truncate().child(r.name))
-          .child(div().flex_none().text_size(10.5).text_color(t.dim).child(r.result))))
-        .when(p.checks.runs.length >= 100, el => el.child(div().text_size(10.5).text_color(t.dim).child("First 100 checks listed"))))
-      .child(p.body
-        ? div().text_size(12).whitespace_normal().child(TextView.markdown(`pmd-${p.number}`, p.body).selectable(true)
-            .on_link_click((url, cx) => this.open(url, cx)))
-        : div().text_size(11.5).text_color(t.dim).child("No description."));
+    return this.body(p, t, v_flex().gap(2)
+      .when(p.checks.runs.length === 0, el => el.child(div().text_size(11.5).text_color(t.dim).child("No checks")))
+      .children(p.checks.runs.map((r, k) => h_flex().id(`check-${p.number}-${k}`).gap(6).items_center().h(20).px(4).rounded(4).text_size(11.5)
+        .when(Boolean(r.url), el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => this.open(r.url, cx)))
+        .child(div().flex_none().w(12).text_color(glyph[r.result][1]).child(glyph[r.result][0]))
+        .child(div().flex_1().min_w(0).truncate().child(r.name))
+        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(r.result))))
+      .when(p.checks.runs.length >= 100, el => el.child(div().text_size(10.5).text_color(t.dim).child("First 100 checks listed"))));
   }
 
   render(cx) {
@@ -930,8 +925,8 @@ export default class Issues extends View {
     const issues = this.issues, pulling = this.tab === "pulls", pulls = this.pulls;
     // Area only for a repository whose open issues have areas; its view falls back to the starting one.
     // Milestone only when an issue has one.
-    const views = VIEWS.filter(v => v.id === "area" ? issues.some(i => i.areas.length) : v.id === "milestone" ? issues.some(i => i.milestone) : true);
-    const view = this.shownView = views.some(v => v.id === this.view) ? this.view : this.start ?? "priority";
+    const views = this.viewsOf(issues);
+    const view = this.shownView = this.viewOf(views);
     const listed = this.listed(), text = this.query.value().trim(), found = search(listed, text), folded = this.folded();
     const rows = this.rows(), at = this.at(rows);
     const live = listed.filter(i => i.state !== "closed"), done = listed.length - live.length;
@@ -942,13 +937,14 @@ export default class Issues extends View {
     const readOpen = issues.filter(i => i.state !== "closed").length, more = this.state !== "closed" && this.openTotal > readOpen;
     const open = more ? (this.milestone === null ? `${readOpen} of ${this.openTotal} open` : `${live.length} open · first ${readOpen} of ${this.openTotal} read`) : `${live.length} open`;
     const counts = this.state === "closed" ? `${done} closed` : this.state === "all" ? `${open} · ${done} closed` : open;
-    const summaryOf = () => {
-      const failing = pulls.filter(p => p.checks.state === "failed").length, running = pulls.filter(p => p.checks.state === "running").length;
-      const cut = this.pullsTotal > pulls.length, open = cut ? `${pulls.length} of ${this.pullsTotal} open PRs` : `${pulls.length} open PR${pulls.length === 1 ? "" : "s"}`;
-      return text ? `${foundPulls.length} of ${pulls.length} ${cut ? `read match (${this.pullsTotal} open)` : "match"}`
-        : [open, failing && `${failing} failing`, running && `${running} running`].filter(Boolean).join(" · ");
-    };
-    const summary = pulling ? summaryOf() : text ? `${found.length} of ${listed.length} ${more ? `read match (${this.openTotal} open)` : this.state === "open" ? "open match" : "match"}` : [counts, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
+    // The PRs tab's list, its summary and its empty text, each computed once here.
+    const foundPulls = pulling ? searchPulls(pulls, text) : [];
+    const cut = this.pullsTotal > pulls.length, failing = pulls.filter(p => p.checks.state === "failed").length, running = pulls.filter(p => p.checks.state === "running").length;
+    const openPulls = cut ? `${pulls.length} of ${this.pullsTotal} open PRs` : `${pulls.length} open PR${pulls.length === 1 ? "" : "s"}`;
+    const pullsSummary = text ? `${foundPulls.length} of ${pulls.length} ${cut ? `read match (${this.pullsTotal} open)` : "match"}`
+      : [openPulls, failing && `${failing} failing`, running && `${running} running`].filter(Boolean).join(" · ");
+    const pullsEmpty = this.error ? null : this.loading && !pulls.length ? "Loading pull requests…" : !pulls.length && this.repo ? "No open pull requests" : pulls.length && !foundPulls.length ? "No pull requests match" : null;
+    const summary = pulling ? pullsSummary : text ? `${found.length} of ${listed.length} ${more ? `read match (${this.openTotal} open)` : this.state === "open" ? "open match" : "match"}` : [counts, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const [k, { g, i }] of rows.entries()) {
@@ -958,11 +954,10 @@ export default class Issues extends View {
         .hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.clicked(g); this.toggle(g.id, cx); })
         .child(svg(`mods/workspace-chrome/chevron-${closed ? "right" : "down"}.svg`).size(12).text_color(t.dim))
         .child(div().font_medium().text_size(12).child(g.title))
-        .child(div().text_size(11).text_color(t.dim).child(String((g.issues ?? g.pulls).length))), k === at, t).mt(items.length ? 6 : 0));
+        .child(div().text_size(11).text_color(t.dim).child(String(g.issues.length))), k === at, t).mt(items.length ? 6 : 0));
     }
 
-    const foundPulls = pulling ? searchPulls(pulls, text) : [];
-    const empty = pulling ? (this.error ? null : this.loading && !pulls.length ? "Loading pull requests…" : !pulls.length && this.repo ? "No open pull requests" : pulls.length && !foundPulls.length ? "No pull requests match" : null) : this.error ? null : this.loading && !issues.length ? "Loading issues…" : !listed.length && this.repo ? (this.state === "closed" ? "No closed issues" : this.state === "all" ? "No issues" : "No open issues") : listed.length && !found.length ? "No issues match" : null;
+    const empty = pulling ? pullsEmpty : this.error ? null : this.loading && !issues.length ? "Loading issues…" : !listed.length && this.repo ? (this.state === "closed" ? "No closed issues" : this.state === "all" ? "No issues" : "No open issues") : listed.length && !found.length ? "No issues match" : null;
 
     return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
       .on_key_down((e, cx) => this.listKey(e, cx))

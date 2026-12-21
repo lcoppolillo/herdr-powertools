@@ -1,11 +1,14 @@
 // node --test packages/issues/mods/issues/panel.test.mjs
 // When the panel reads, what it remembers, and its keys. The stand-ins are in docs/tests/issues-host.mjs.
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { app, data, node, open, pull, related, rollup, settle, stored, tree } from "../../../../docs/tests/issues-host.mjs";
+import { app, data, node, open, pull, related, rollup, settle, stored, tree, writes } from "../../../../docs/tests/issues-host.mjs";
 
 const { NONE } = data;
 const reads = ran => ran.filter(r => r === "gh api").length;
+
+// Nothing the panel runs writes, in any flow below: the host notes each program that isn't a read.
+afterEach(() => { assert.deepEqual(app.violations ?? [], [], "a program that writes was run"); app.violations = []; });
 
 test("out of sight, turned off or with another app in front, nothing runs; then it catches up", async () => {
   const back = { layout: tree(), visible: true, active: true, shared: {} };
@@ -699,19 +702,15 @@ test("an open list cut at the read limit says so in All and with a milestone", a
 const isPulls = args => args[1] === "graphql" && args.some(a => a.includes("pullRequests("));
 const pullReads = () => app.calls.filter(isPulls).length;
 const issueReads = () => app.calls.filter(a => a[1] === "graphql" && !isPulls(a)).length;
-// A read of issues (never of pull requests) that waits for the test.
-const holdingIssues = () => {
+// A read whose program matches `pred` waits for the test: `release()` answers it, `fail(text)` refuses it.
+const heldBy = pred => {
   const run = app.exec, held = [];
-  app.exec = (cmd, args, o) => args[1] === "graphql" && !isPulls(args)
-    ? new Promise(done => held.push({ fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
+  app.exec = (cmd, args, o) => pred(args)
+    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
   return held;
 };
-const holdingPulls = () => {
-  const run = app.exec, held = [];
-  app.exec = (cmd, args, o) => isPulls(args)
-    ? new Promise(done => held.push({ fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
-  return held;
-};
+const holdingIssues = () => heldBy(args => args[1] === "graphql" && !isPulls(args));
+const holdingPulls = () => heldBy(isPulls);
 const failing = rollup({ runs: { FAILURE: 1, SUCCESS: 13 } });
 
 test("the PRs tab reads pull requests, and the Issues tab never does", async () => {
@@ -820,4 +819,122 @@ test("the kept lists stay under 900 KiB with PRs", async () => {
   const size = new TextEncoder().encode(stored.getItem("cache")).length;
   assert.ok(size <= 900 << 10, `${size} bytes`);
   assert.ok(p.panel.kept("me/r4", null, "pulls"), "the newest is kept");
+});
+
+// ---- The PRs tab ----
+
+const textsOf = async (p, what = "texts") => { app[what] = []; await p.draw(); const t = app[what]; app[what] = null; return t; };
+
+test("a search on the PRs tab draws, and says the cap", async () => {
+  const p = await open({ kept: { tab: "pulls" }, pulls: [pull(1, { title: "login bug" }), pull(2)] });
+  p.panel.query.set_value("login");
+  assert.ok((await textsOf(p)).includes("1 of 2 match"));
+  const q = await open({ kept: { tab: "pulls" }, pulls: Array.from({ length: 200 }, (_, k) => pull(k + 1, { title: k < 3 ? "login" : "other" })), pullsTotal: 230 });
+  q.panel.query.set_value("login");
+  assert.ok((await textsOf(q)).includes("3 of 200 read match (230 open)"));
+});
+
+test("a search typed on Issues survives a switch to PRs and draws", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(1, { title: "login" }), pull(2)] });
+  p.panel.query.set_value("login");
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.equal(p.panel.query.value(), "login");
+  assert.ok((await textsOf(p)).includes("1 of 2 match"));
+  assert.deepEqual(p.panel.rows().filter(r => r.i).map(r => r.i.number), [1]);
+});
+
+test("a closes chip goes to the issue under the view the Issues tab shows", async () => {
+  const api = names => node(3, { names });
+  const p = await open({ issues: [api(["area:api"]), node(4, { names: ["area:ui"] })], pulls: [pull(7, { closes: [related(3), related(99)] })] });
+  p.panel.setView("area", p.cx); await p.draw();
+  p.panel.toggle("api", p.cx);
+  assert.ok(p.panel.collapsed.has("area:api"));
+  p.panel.setTab("pulls", p.cx); await settle(); await p.draw();
+  const [near, far] = p.panel.pulls[0].closes;
+  p.panel.jumpFromPull(near, p.cx);
+  assert.equal(p.panel.tab, "issues");
+  assert.deepEqual([p.panel.collapsed.has("area:api"), p.panel.cursor, p.panel.flash, app.urls], [false, { group: "api", number: 3 }, 3, []]);
+  p.panel.setTab("pulls", p.cx); await settle();
+  p.panel.jumpFromPull(far, p.cx);
+  assert.deepEqual([p.panel.tab, app.urls], ["pulls", [far.url]], "an issue not in the saved list opens on GitHub");
+});
+
+test("a repository first shown on the PRs tab starts Issues on its own view", async () => {
+  const p = await open({ labels: ["bug"], issues: [node(1)], pulls: [pull(7)] });
+  p.panel.setTab("pulls", p.cx); await settle();
+  app.folder = "/b"; await p.draw();
+  app.folder = "/a"; await p.draw();
+  p.panel.setTab("issues", p.cx); await p.draw();
+  assert.equal(p.panel.shownView, "type");
+});
+
+test("a pull request with every check skipped says so, and one without CI keeps its chip", async () => {
+  const p = await open({ kept: { tab: "pulls" }, pulls: [pull(1, { checks: rollup({ runs: { SKIPPED: 3 } }) }), pull(2, { checks: null })] });
+  const texts = await textsOf(p), tips = await textsOf(p, "tips");
+  assert.ok(texts.includes("– 3 skipped") && texts.includes("no CI"), texts.join("|"));
+  assert.ok(tips.includes("All 3 checks skipped") && tips.includes("No checks on the last commit"), tips.join("|"));
+});
+
+test("the search field says what each tab searches", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(1)] });
+  assert.ok((await textsOf(p, "tips")).includes("Search titles, numbers, labels and assignees (#12 for a number, @name for an assignee)"));
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.ok((await textsOf(p, "tips")).includes("Search titles, numbers, labels and branches (#12 for a number, @name for an author)"));
+});
+
+test("nothing the panel runs writes", () => {
+  for (const [cmd, args] of [["gh", ["pr", "merge", "7"]], ["gh", ["run", "rerun", "1"]], ["gh", ["issue", "close", "1"]], ["git", ["push"]], ["gh", ["api", "graphql", "-F", "n=1"]],
+    ["gh", ["api", "-X", "POST", "repos/a/b/issues"]], ["gh", ["api", "graphql", "-f", "query=mutation { x }"]], ["gh", ["api", "graphql", "--method", "PUT"]]]) {
+    assert.ok(writes(cmd, args), `${cmd} ${args.join(" ")}`);
+  }
+  for (const [cmd, args] of [["git", ["rev-parse", "--show-toplevel"]], ["git", ["for-each-ref"]], ["gh", ["repo", "view", "--json", "url"]], ["gh", ["api", "graphql", "-f", "query=query { x }", "-f", "name=a"]]]) {
+    assert.equal(writes(cmd, args), null, `${cmd} ${args.join(" ")}`);
+  }
+});
+
+test("switching to PRs out of sight reads nothing, and in sight reads", async () => {
+  const p = await open({ visible: false, issues: [node(1)], pulls: [pull(7)] });
+  p.ran();
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.deepEqual(p.ran(), []);
+  const q = await open({ issues: [node(1)], pulls: [pull(7)] });
+  q.panel.setTab("pulls", q.cx); await settle();
+  assert.equal(pullReads(), 1);
+});
+
+test("a PRs read given up between pages stops there, and is owed", async () => {
+  const p = await open({ visible: false, kept: { tab: "pulls" }, pulls: [pull(1)], pullsMore: true });
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => { const r = await run(cmd, args, o); if (isPulls(args)) app.visible = false; return r; };
+  app.visible = true;
+  await p.draw();
+  assert.equal(pullReads(), 1);
+  assert.deepEqual([p.panel.owed, p.panel.loading], [true, false]);
+});
+
+test("the kept lists are 16: one more and the oldest goes", async () => {
+  const p = await open();
+  for (let k = 1; k <= 15; k++) p.panel.stash(`r${k}`, { pulls: [], fetched: 1, total: 0 });
+  assert.equal(p.panel.cache.size, 16);
+  assert.ok(p.panel.kept("me/a", null));
+  p.panel.stash("r16", { pulls: [], fetched: 1, total: 0 });
+  assert.equal(p.panel.cache.size, 16);
+  assert.deepEqual([p.panel.kept("me/a", null), p.panel.cache.has("r16")], [undefined, true]);
+});
+
+test("an older PRs read that ends later doesn't clear a newer one's error", async () => {
+  const p = await open({ kept: { tab: "pulls" }, pulls: [pull(7)] });
+  const held = holdingPulls();
+  p.panel.refresh(p.cx, true); await settle();
+  p.panel.refresh(p.cx, true); await settle();
+  assert.equal(held.length, 2);
+  held[1].fail("gh: HTTP 502"); await settle();
+  held[0].release(); await settle();
+  assert.equal(p.panel.error, "gh: HTTP 502");
+});
+
+test("Copy for agent on a pull request says so", async () => {
+  const p = await open({ kept: { tab: "pulls" }, pulls: [pull(7, { title: "Fix it" })] });
+  p.panel.copyForAgent(p.panel.pulls[0], p.cx);
+  assert.match(app.copied, /^GitHub pull request me\/a#7: Fix it\n/);
 });

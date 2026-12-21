@@ -334,7 +334,7 @@ export function forAgent(repo, i, kind = "issue") {
 
 // ---- Pull requests and their checks ----
 
-const CHECKS = "commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount checkRunCountsByState{state count} statusContextCountsByState{state count} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}";
+const CHECKS = "commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount checkRunCountsByState{state count} statusContextCountsByState{state count} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}";
 
 const pullQuery = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
 nameWithOwner
@@ -354,7 +354,7 @@ ${CHECKS}
 // the answer is null.
 export async function fetchPulls(repo, root, on, go = () => true) {
   const [name, owner, host = HOST] = repo.split("/").reverse();
-  const all = [];
+  const all = [], seen = new Set();
   let total = 0, cursor = null;
   for (let page = 0; page < PULL_PAGES; page++) {
     if (page && !go()) return null;
@@ -362,7 +362,8 @@ export async function fetchPulls(repo, root, on, go = () => true) {
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
     const { pullRequests, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
     if (!pullRequests) throw new Error("GitHub returned no pull requests");
-    all.push(...pullRequests.nodes.map(n => normalizePull(n, nameWithOwner)));
+    // Pull requests that changed while the pages were read can show up on two of them: list each once.
+    for (const n of pullRequests.nodes) if (!seen.has(n.number)) { seen.add(n.number); all.push(normalizePull(n, nameWithOwner)); }
     total = pullRequests.totalCount;
     if (!pullRequests.pageInfo.hasNextPage) break;
     cursor = pullRequests.pageInfo.endCursor;
@@ -404,23 +405,24 @@ const resultOf = state => FAILED.includes(state) ? "failed" : RUNNING.includes(s
 // listed (failed first, then running, then the rest).
 export function checksOf(rollup) {
   const counts = { passed: 0, failed: 0, running: 0 };
+  let skipped = 0;
   const c = rollup?.contexts;
   for (const { state, count } of [...c?.checkRunCountsByState ?? [], ...c?.statusContextCountsByState ?? []]) {
     const result = resultOf(state);
-    if (result !== "skipped") counts[result] += count;
+    if (result === "skipped") skipped += count; else counts[result] += count;
   }
   const runs = (c?.nodes ?? []).map(x => x.__typename === "StatusContext"
     ? { name: x.context, result: resultOf(x.state), url: x.targetUrl ?? null }
     : { name: x.name, result: x.status === "COMPLETED" ? resultOf(x.conclusion) : "running", url: x.detailsUrl ?? null });
-  const rank = r => ["failed", "running"].indexOf(r.result) < 0 ? 2 : ["failed", "running"].indexOf(r.result);
-  runs.sort((a, b) => rank(a) - rank(b));
+  const rank = { failed: 0, running: 1 };
+  runs.sort((a, b) => (rank[a.result] ?? 2) - (rank[b.result] ?? 2));
   const total = counts.passed + counts.failed + counts.running;
-  const state = counts.failed ? "failed" : counts.running ? "running" : counts.passed ? "passed" : "none";
-  return { state, ...counts, total, runs };
+  const state = counts.failed ? "failed" : counts.running ? "running" : counts.passed ? "passed" : skipped ? "skipped" : "none";
+  return { state, ...counts, skipped, total, runs };
 }
 
-export function checksLabel({ state, passed, failed, running, total }) {
-  return state === "failed" ? `✗ ${failed}/${total}` : state === "running" ? `● ${running}/${total}` : state === "passed" ? `✓ ${passed}/${total}` : "no CI";
+export function checksLabel({ state, passed, failed, running, skipped, total }) {
+  return state === "skipped" ? `– ${skipped} skipped` : state === "failed" ? `✗ ${failed}/${total}` : state === "running" ? `● ${running}/${total}` : state === "passed" ? `✓ ${passed}/${total}` : "no CI";
 }
 
 // The pull requests that match every word typed, as `search()` does for issues: in the title, a label or
@@ -434,12 +436,12 @@ export function searchPulls(pulls, text) {
 // and the drafts, whatever their checks say. Empty groups are left out; each is the last changed first.
 export function pullGroups(pulls) {
   const groups = [["failing", "Failing checks"], ["running", "Checks running"], ["changes", "Changes requested"], ["ready", "Ready"], ["drafts", "Drafts"]]
-    .map(([id, title]) => ({ id, title, pulls: [] }));
-  const at = id => groups.find(g => g.id === id).pulls;
+    .map(([id, title]) => ({ id, title, issues: [] }));
+  const at = id => groups.find(g => g.id === id).issues;
   for (const p of [...pulls].sort((a, b) => b.updated - a.updated)) {
     at(p.draft ? "drafts" : p.checks.state === "failed" ? "failing" : p.checks.state === "running" ? "running" : p.review === "changes" ? "changes" : "ready").push(p);
   }
-  return groups.filter(g => g.pulls.length);
+  return groups.filter(g => g.issues.length);
 }
 
 export function ago(ms) {

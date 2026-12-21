@@ -17,6 +17,7 @@ const element = globalThis.issuesElement = () => {
     get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (...a) => {
       calls.add(k);
       if (k === "child" && typeof a[0] === "string") app.texts?.push(a[0]);
+      if (k === "tooltip" && typeof a[0] === "string") app.tips?.push(a[0]);
       if (k === "when" && a[0]) a[1](el);
       return el;
     },
@@ -81,6 +82,17 @@ export const rollup = ({ runs = {}, contexts = {}, nodes = [] } = {}) => {
   return { state: "SUCCESS", contexts: { totalCount: sum(runs) + sum(contexts), checkRunCountsByState: counts(runs), statusContextCountsByState: counts(contexts), nodes } };
 };
 
+// Is this program one that writes? Null for what the panel may run: `git rev-parse`, `git for-each-ref`,
+// `gh repo view` and `gh api graphql` with a query that holds no mutation (and no `-X`, `--method`, `-F`).
+export const writes = (cmd, args) => {
+  if (cmd === "git") return ["rev-parse", "for-each-ref"].includes(args[0]) ? null : `git ${args[0]}`;
+  if (cmd !== "gh") return `${cmd} ${args[0]}`;
+  if (args[0] === "repo" && args[1] === "view") return null;
+  if (args[0] !== "api" || args[1] !== "graphql") return `gh ${args[0]} ${args[1] ?? ""}`.trim();
+  const bad = args.find(a => a === "-X" || a === "--method" || a === "-F" || a.startsWith("--method=") || /^query=[\s\S]*mutation/i.test(a));
+  return bad ? `gh api graphql ${bad.slice(0, 20)}` : null;
+};
+
 // A panel in a fresh window, whose folder `/a` is the repository `me/a` (on `app.host`), on this computer
 // unless `app.machine` names another. A folder's git root is itself, or what `app.roots` says. `ran()` lists the programs
 // run since it was last asked, `draw()` renders and `tick()` is the panel's timer.
@@ -88,12 +100,17 @@ export async function open({ kept = {}, ...state } = {}) {
   stored.data.clear();
   for (const [k, v] of Object.entries(kept)) stored.setItem(k, JSON.stringify(v));
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
-    commands: [], calls: [], texts: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false }, state);
+    commands: [], calls: [], texts: null, tips: null, violations: [], total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
+    const wrote = writes(cmd, args);
+    if (wrote) app.violations.push(wrote);
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
     const closed = args.some(a => a.includes("states:CLOSED")), list = closed ? app.closed : app.issues;
     const pulling = args.some(a => a.includes("pullRequests("));
-    const out = pulling ? JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), pullRequests: { totalCount: app.pullsTotal ?? app.pulls.length, pageInfo: { hasNextPage: app.pullsMore, endCursor: "next" }, nodes: app.pulls } } } })
+    // Each page of pull requests repeats `app.pulls` with its numbers moved up by 1000 a page, as GitHub never lists one twice.
+    const page = Number(args.find(a => a.startsWith("cursor="))?.slice(7).replace("page", "") ?? 0);
+    const nodes = app.pulls.map(n => ({ ...n, number: n.number + 1000 * page }));
+    const out = pulling ? JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), pullRequests: { totalCount: app.pullsTotal ?? app.pulls.length, pageInfo: { hasNextPage: app.pullsMore, endCursor: `page${page + 1}` }, nodes } } } })
       : args[0] === "rev-parse" ? app.roots[cwd] ?? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `https://${app.host}/${app.repos[cwd] ?? `me${cwd}`}`
       : JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), labels: { nodes: app.labels.map(name => ({ name })) }, milestones: { nodes: app.milestones }, issues: { totalCount: (closed ? app.closedTotal : null) ?? app.total ?? list.length, pageInfo: { hasNextPage: app.more && !closed, endCursor: "next" }, nodes: list } } } });
     return { code: 0, stdout: out, stderr: "" };
