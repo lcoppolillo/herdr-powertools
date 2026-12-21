@@ -533,9 +533,10 @@ export default class Issues extends View {
 
   // What the list shows, top to bottom: { g } for a group's header and { g, i } for an issue. Their
   // places are the list's children, so an index here is one to scroll to.
-  rows() {
+  // On the PRs tab, `foundPulls` is the render's own search, so it runs once a draw.
+  rows(foundPulls) {
     const folded = this.folded(), out = [];
-    const groups = this.tab === "pulls" ? pullGroups(searchPulls(this.pulls, this.query.value())) : grouped(this.shownView, search(this.listed(), this.query.value()));
+    const groups = this.tab === "pulls" ? pullGroups(foundPulls ?? searchPulls(this.pulls, this.query.value())) : grouped(this.shownView, search(this.listed(), this.query.value()));
     for (const g of groups) {
       out.push({ g });
       if (!folded.has(this.foldKey(g.id))) for (const i of g.issues) out.push({ g, i });
@@ -928,7 +929,8 @@ export default class Issues extends View {
     const views = this.viewsOf(issues);
     const view = this.shownView = this.viewOf(views);
     const listed = this.listed(), text = this.query.value().trim(), found = search(listed, text), folded = this.folded();
-    const rows = this.rows(), at = this.at(rows);
+    const foundPulls = pulling ? searchPulls(pulls, text) : [];
+    const rows = this.rows(pulling ? foundPulls : undefined), at = this.at(rows);
     const live = listed.filter(i => i.state !== "closed"), done = listed.length - live.length;
     const blocked = live.filter(isBlocked).length;
     const unranked = live.filter(i => i.priority === null).length;
@@ -937,13 +939,15 @@ export default class Issues extends View {
     const readOpen = issues.filter(i => i.state !== "closed").length, more = this.state !== "closed" && this.openTotal > readOpen;
     const open = more ? (this.milestone === null ? `${readOpen} of ${this.openTotal} open` : `${live.length} open · first ${readOpen} of ${this.openTotal} read`) : `${live.length} open`;
     const counts = this.state === "closed" ? `${done} closed` : this.state === "all" ? `${open} · ${done} closed` : open;
-    // The PRs tab's list, its summary and its empty text, each computed once here.
-    const foundPulls = pulling ? searchPulls(pulls, text) : [];
-    const cut = this.pullsTotal > pulls.length, failing = pulls.filter(p => p.checks.state === "failed").length, running = pulls.filter(p => p.checks.state === "running").length;
-    const openPulls = cut ? `${pulls.length} of ${this.pullsTotal} open PRs` : `${pulls.length} open PR${pulls.length === 1 ? "" : "s"}`;
-    const pullsSummary = text ? `${foundPulls.length} of ${pulls.length} ${cut ? `read match (${this.pullsTotal} open)` : "match"}`
-      : [openPulls, failing && `${failing} failing`, running && `${running} running`].filter(Boolean).join(" · ");
-    const pullsEmpty = this.error ? null : this.loading && !pulls.length ? "Loading pull requests…" : !pulls.length && this.repo ? "No open pull requests" : pulls.length && !foundPulls.length ? "No pull requests match" : null;
+    // The PRs tab's summary and its empty text, each computed once here.
+    let pullsSummary = "", pullsEmpty = null;
+    if (pulling) {
+      const cut = this.pullsTotal > pulls.length, failing = pulls.filter(p => p.checks.state === "failed").length, running = pulls.filter(p => p.checks.state === "running").length;
+      const openPulls = cut ? `${pulls.length} of ${this.pullsTotal} open PRs` : `${pulls.length} open PR${pulls.length === 1 ? "" : "s"}`;
+      pullsSummary = text ? `${foundPulls.length} of ${pulls.length} ${cut ? `read match (${this.pullsTotal} open)` : "match"}`
+        : [openPulls, failing && `${failing} failing`, running && `${running} running`].filter(Boolean).join(" · ");
+      pullsEmpty = this.error ? null : this.loading && !pulls.length ? "Loading pull requests…" : !pulls.length && this.repo ? "No open pull requests" : pulls.length && !foundPulls.length ? "No pull requests match" : null;
+    }
     const summary = pulling ? pullsSummary : text ? `${found.length} of ${listed.length} ${more ? `read match (${this.openTotal} open)` : this.state === "open" ? "open match" : "match"}` : [counts, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];

@@ -362,7 +362,7 @@ export async function fetchPulls(repo, root, on, go = () => true) {
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
     const { pullRequests, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
     if (!pullRequests) throw new Error("GitHub returned no pull requests");
-    // Pull requests that changed while the pages were read can show up on two of them: list each once.
+    // A pull request that changes while the pages are read can show up on two of them, or be missed: each is listed once, and the count stays GitHub's.
     for (const n of pullRequests.nodes) if (!seen.has(n.number)) { seen.add(n.number); all.push(normalizePull(n, nameWithOwner)); }
     total = pullRequests.totalCount;
     if (!pullRequests.pageInfo.hasNextPage) break;

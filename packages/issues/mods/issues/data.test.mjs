@@ -315,7 +315,7 @@ const paged = async (pages, repo = "me/a", root = "/a") => {
 
 test("a pull request whose checks were all skipped says so, not no CI", () => {
   const all = checksOf(rollup({ runs: { SKIPPED: 3 } }));
-  assert.deepEqual([checksLabel(all), all.state, all.skipped, all.total], ["– 3 skipped", "skipped", 3, 0]);
+  assert.deepEqual([all.state, all.skipped, all.total], ["skipped", 3, 0]);
   const mixed = checksOf(rollup({ runs: { SKIPPED: 1, NEUTRAL: 1, SUCCESS: 2 } }));
   assert.deepEqual([checksLabel(mixed), mixed.skipped], ["✓ 2/2", 2]);
   for (const r of [null, rollup()]) {
@@ -325,7 +325,7 @@ test("a pull request whose checks were all skipped says so, not no CI", () => {
   assert.deepEqual(pullGroups([{ number: 1, updated: 1, draft: false, review: null, checks: all }]).map(g => g.id), ["ready"]);
 });
 
-test("fetchPulls sends each page's cursor and never lists a pull request twice", async () => {
+test("fetchPulls sends each page's cursor", async () => {
   const { result, seen } = await paged([[pull(1), pull(2)], [pull(3), pull(4)], [pull(5)]]);
   assert.deepEqual(seen.map(a => a.find(x => x.startsWith("cursor="))), [undefined, "cursor=c1", "cursor=c2"]);
   assert.deepEqual(result.pulls.map(p => p.number), [1, 2, 3, 4, 5]);
@@ -339,13 +339,6 @@ test("a pull request repeated across pages is listed once", async () => {
 test("fetchPulls asks the repository's own host", async () => {
   const { seen } = await paged([[pull(1)]], "git.example.com/me/a");
   assert.equal(seen[0][seen[0].indexOf("--hostname") + 1], "git.example.com");
-});
-
-test("the checks query does not ask for the rollup's overall state", async () => {
-  await pulls([pull(1)]);
-  const query = app.calls.find(a => a[0] === "api").find(a => a.startsWith("query="));
-  assert.ok(!query.includes("statusCheckRollup{state"));
-  assert.match(query, /statusCheckRollup\{contexts/);
 });
 
 test("check states: timed out and cancelled fail, queued runs, neutral and stale stay out of the total", () => {

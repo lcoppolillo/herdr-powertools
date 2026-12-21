@@ -632,14 +632,6 @@ test("m opens nothing in a repository without milestones", async () => {
 
 // ---- Fix round 1 ----
 
-// A read of one `states:` that waits for the test: `release(issues)` answers it, `fail(text)` refuses it.
-const holding = (state, p) => {
-  const run = app.exec, held = [];
-  app.exec = (cmd, args, o) => args[1] === "graphql" && args.some(a => a.includes(`$cursor,states:${state}`))
-    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => { noted(cmd, args); done({ code: 1, stdout: "", stderr }); } })) : run(cmd, args, o);
-  return held;
-};
-
 test("a milestone filter that no longer exists is cleared on the next read", async () => {
   const v1 = { number: 1, title: "v1", dueOn: null };
   const p = await open({ issues: [node(1, { milestone: v1 }), node(2), node(3)], milestones: [v1] });
@@ -656,7 +648,7 @@ test("a milestone filter that no longer exists is cleared on the next read", asy
 
 test("a denied older read of one state leaves a newer read of another state alone", async () => {
   const p = await open({ issues: [node(1)], closed: [gone(9)] });
-  const held = holding("OPEN", p);
+  const held = holdingState("OPEN");
   p.panel.refresh(p.cx, true); await settle();
   p.panel.setState("closed", p.cx);
   p.panel.refresh(p.cx, true); await settle();
@@ -670,7 +662,7 @@ test("a failed read of one state shows no error over another", async () => {
   const p = await open({ issues: [node(1)], closed: [gone(9)] });
   p.panel.setState("closed", p.cx); await settle();
   p.panel.setState("open", p.cx); await settle();
-  const held = holding("OPEN", p);
+  const held = holdingState("OPEN");
   p.panel.refresh(p.cx, true); await settle();
   const fetched = p.panel.kept("me/a", null, "closed").fetched;
   p.panel.setState("closed", p.cx); await settle();
@@ -713,6 +705,8 @@ const heldBy = pred => {
 };
 const holdingIssues = () => heldBy(args => args[1] === "graphql" && !isPulls(args));
 const holdingPulls = () => heldBy(isPulls);
+// A read of one `states:` that waits for the test.
+const holdingState = state => heldBy(args => args[1] === "graphql" && args.some(a => a.includes(`$cursor,states:${state}`)));
 const failing = rollup({ runs: { FAILURE: 1, SUCCESS: 13 } });
 
 test("the PRs tab reads pull requests, and the Issues tab never does", async () => {
@@ -943,11 +937,12 @@ test("a PRs read given up between pages stops there, and is owed", async () => {
 test("the kept lists are 16: one more and the oldest goes", async () => {
   const p = await open();
   for (let k = 1; k <= 15; k++) p.panel.stash(`r${k}`, { pulls: [], fetched: 1, total: 0 });
-  assert.equal(p.panel.cache.size, 16);
+  const keys = () => JSON.parse(stored.getItem("cache")).map(([k]) => k);
+  assert.equal(keys().length, 16);
   assert.ok(p.panel.kept("me/a", null));
   p.panel.stash("r16", { pulls: [], fetched: 1, total: 0 });
-  assert.equal(p.panel.cache.size, 16);
-  assert.deepEqual([p.panel.kept("me/a", null), p.panel.cache.has("r16")], [undefined, true]);
+  assert.equal(keys().length, 16);
+  assert.deepEqual([keys().some(k => k.includes("me/a")), keys().some(k => k.includes("r16"))], [false, true]);
 });
 
 test("an older PRs read that ends later doesn't clear a newer one's error", async () => {

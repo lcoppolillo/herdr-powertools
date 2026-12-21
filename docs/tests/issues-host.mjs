@@ -116,7 +116,7 @@ export async function open({ kept = {}, ...state } = {}) {
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
     const closed = args.some(a => a.includes("states:CLOSED")), list = closed ? app.closed : app.issues;
     const pulling = args.some(a => a.includes("pullRequests("));
-    // Each page of pull requests repeats `app.pulls` with its numbers moved up by 1000 a page, as GitHub never lists one twice.
+    // Each page of pull requests repeats `app.pulls` with its numbers moved up by 1000 a page, so the numbers stay distinct and the 4-page cap reaches 200 (listing one twice is tested in data.test.mjs with its own pager).
     const page = Number(args.find(a => a.startsWith("cursor="))?.slice(7).replace("page", "") ?? 0);
     const nodes = app.pulls.map(n => ({ ...n, number: n.number + 1000 * page }));
     const out = pulling ? JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), pullRequests: { totalCount: app.pullsTotal ?? app.pulls.length, pageInfo: { hasNextPage: app.pullsMore, endCursor: `page${page + 1}` }, nodes } } } })
