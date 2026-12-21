@@ -596,6 +596,19 @@
           "size": {
             "px": 0
           }
+        },
+        {
+          "id": "pop-out-keys",
+          "type": "block",
+          "content": {
+            "mod": "pop-out",
+            "props": {
+              "keys": true
+            }
+          },
+          "size": {
+            "px": 0
+          }
         }
       ]
     }
