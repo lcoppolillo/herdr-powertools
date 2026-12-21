@@ -124,14 +124,14 @@ export default class Issues extends View {
     this.loading = false; this.error = null; this.fetched = 0; this.flash = null; this.copied = null;
     this.expanded = new Set();
     // Folder (`{cwd, on}`) → { root, repo }, and repository on a machine (source()) → { issues, fetched,
-    // ranked, total }, most recent last.
+    // ranked, openTotal }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
     // Checkout (`{root, on}`) → its branches as last read, the last looked at last.
     this.refs = new Map();
     // Reads are numbered as they begin: the last one kept for each source() (`newest`), so that a
     // slow one never replaces a later one's issues. `owed`: a read was given up out of sight.
-    this.turn = 0; this.newest = new Map(); this.owed = false; this.total = 0;
+    this.turn = 0; this.newest = new Map(); this.owed = false; this.openTotal = 0;
     this.scroll = ScrollHandle.new(); this.drawn = false;
     // The keyboard: the panel's own handle, and the row the keys act on ({ group, number }, number
     // null for a group's header). That row tracks the handle, and keys go up from it to the panel.
@@ -262,20 +262,23 @@ export default class Issues extends View {
         if (!go()) return stop();
         const read = await fetchIssues(repo, root, on, go, { state }), fetched = Date.now();
         if (!read) return stop();
-        const { issues, total, ranked, milestones } = read;
+        const { issues, openTotal, ranked, milestones } = read;
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
         const from = source(repo, on, state);
         if (turn <= (this.newest.get(from) ?? 0)) return;
-        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total, milestones);
+        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, openTotal, milestones);
         // Shown whenever its repository and state are, also when the panel went to another one and came back meanwhile.
         if (source(this.repo, this.on, this.state) !== from) return;
-        this.issues = issues; this.total = total; this.fetched = fetched; this.milestones = milestones;
+        this.issues = issues; this.openTotal = openTotal; this.fetched = fetched; this.milestones = milestones;
+        // A milestone filter whose milestone is no longer in the repository would leave an empty list.
+        if (typeof this.milestone === "number" && !milestones.some(m => m.number === this.milestone) && !issues.some(i => i.milestone?.number === this.milestone)) this.milestone = null;
         if (this.ticket === ticket) this.error = null;   // a later read's error stays
         this.startOn(ranked);
       } catch (e) {
         const error = String(e?.message ?? e);
         const gone = isDenied(error) && this.drop(repo, on, state, turn);
-        if (gone || this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
+        // Another state may be on screen by now: its list and its time are not this read's to touch.
+        if (gone || (this.ticket === ticket && state === this.state)) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
         cx.notify();
@@ -291,7 +294,7 @@ export default class Issues extends View {
     if (kept) this.startOn(kept.ranked);
     this.repo = repo; this.root = root; this.on = on; this.error = null;
     this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
-    this.total = kept?.total ?? 0; this.milestones = kept?.milestones ?? [];
+    this.openTotal = kept?.openTotal ?? 0; this.milestones = kept?.milestones ?? [];
   }
 
   // Settled once per visit to a repository: the view doesn't change under the pointer when the
@@ -318,16 +321,17 @@ export default class Issues extends View {
   }
 
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
-  keep(from, issues, fetched, ranked, total, milestones = []) {
+  keep(from, issues, fetched, ranked, openTotal, milestones = []) {
     this.cache.delete(from);
-    this.cache.set(from, { issues, fetched, ranked, total, milestones });
+    this.cache.set(from, { issues, fetched, ranked, openTotal, milestones });
     this.saveCache();
   }
 
   // GitHub refused a read of `state`: what was kept from before goes, in every state, also from the
   // list. True if it was on screen.
   drop(repo, on, state, turn) {
-    if (turn <= (this.newest.get(source(repo, on, state)) ?? 0)) return false;   // a later read was let in
+    // A later read of any state was let in: this refusal is older than what it brought.
+    if (STATES.some(s => turn <= (this.newest.get(source(repo, on, s)) ?? 0))) return false;
     let saved = false;
     for (const s of STATES) {
       const from = source(repo, on, s);
@@ -336,7 +340,7 @@ export default class Issues extends View {
     }
     if (saved) this.saveCache();
     if (this.repo !== repo || this.on !== on) return false;
-    this.issues = []; this.total = 0; this.milestones = [];
+    this.issues = []; this.openTotal = 0; this.milestones = [];
     return true;
   }
 
@@ -347,7 +351,9 @@ export default class Issues extends View {
     this.state = state;
     store("state", JSON.stringify(state));
     const kept = this.repo ? this.kept(this.repo, this.on, state) : null;
-    this.issues = kept?.issues ?? []; this.total = kept?.total ?? 0; this.fetched = kept?.fetched ?? 0; this.milestones = kept?.milestones ?? [];
+    this.issues = kept?.issues ?? []; this.openTotal = kept?.openTotal ?? 0; this.fetched = kept?.fetched ?? 0; this.milestones = kept?.milestones ?? [];
+    // An error is one read's (a repository's, never a folder's): it doesn't follow to another state.
+    if (this.repo) this.error = null;
     this.milestone = null; this.expanded.clear(); this.cursor = null;
     if (this.repo && (!kept || Date.now() - kept.fetched > FRESH) && this.shown()) this.reread(cx);
     cx.notify();
@@ -796,11 +802,12 @@ export default class Issues extends View {
     const live = listed.filter(i => i.state !== "closed"), done = listed.length - live.length;
     const blocked = live.filter(isBlocked).length;
     const unranked = live.filter(i => i.priority === null).length;
-    // More are open than were read: say so, in a search too.
-    const all = Math.max(this.total, issues.length), more = this.state === "open" && this.milestone === null && all > issues.length;
-    const open = more ? `${issues.length} of ${all} open` : `${live.length} open`;
+    // More are open than were read: say so, in a search too. A milestone filter narrows what is listed,
+    // so there the cut is said apart.
+    const readOpen = issues.filter(i => i.state !== "closed").length, more = this.state !== "closed" && this.openTotal > readOpen;
+    const open = more ? (this.milestone === null ? `${readOpen} of ${this.openTotal} open` : `${live.length} open · first ${readOpen} of ${this.openTotal} read`) : `${live.length} open`;
     const counts = this.state === "closed" ? `${done} closed` : this.state === "all" ? `${open} · ${done} closed` : open;
-    const summary = text ? `${found.length} of ${listed.length} ${more ? `read match (${all} open)` : this.state === "open" ? "open match" : "match"}` : [counts, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
+    const summary = text ? `${found.length} of ${listed.length} ${more ? `read match (${this.openTotal} open)` : this.state === "open" ? "open match" : "match"}` : [counts, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const [k, { g, i }] of rows.entries()) {

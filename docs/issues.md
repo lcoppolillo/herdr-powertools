@@ -55,7 +55,7 @@ While it is on screen and Herdr is the active app: every five minutes, when you 
 
 After changing a project's remote, refresh once from any folder in the checkout. This updates all its folders on that machine. Until then the panel keeps reading the old repository.
 
-Up to 500 open issues are read (and for Closed, the last 100), the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500.
+Up to 500 open issues are read (and for Closed, the last 100), the last changed first. With more, the line above the list says so in Open and All ("500 of 812 open", or "· first 500 of 812 read" beside the count while a milestone is chosen), and the views and the search cover those 500.
 
 To do without it, turn **Issues** off in [Power Tools Settings → Features](powertools-settings.md).
 

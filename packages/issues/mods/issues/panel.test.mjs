@@ -624,3 +624,72 @@ test("m opens nothing in a repository without milestones", async () => {
   p.panel.listKey({ key: "m" }, p.cx);
   assert.equal(p.panel.msMenu, null);
 });
+
+// ---- Fix round 1 ----
+
+// A read of one `states:` that waits for the test: `release(issues)` answers it, `fail(text)` refuses it.
+const holding = (state, p) => {
+  const run = app.exec, held = [];
+  app.exec = (cmd, args, o) => args[1] === "graphql" && args.some(a => a.includes(`$cursor,states:${state}`))
+    ? new Promise(done => held.push({ release: () => done(run(cmd, args, o)), fail: stderr => done({ code: 1, stdout: "", stderr }) })) : run(cmd, args, o);
+  return held;
+};
+
+test("a milestone filter that no longer exists is cleared on the next read", async () => {
+  const v1 = { number: 1, title: "v1", dueOn: null };
+  const p = await open({ issues: [node(1, { milestone: v1 }), node(2), node(3)], milestones: [v1] });
+  p.panel.setMilestone(1, p.cx);
+  app.issues = [node(2), node(3)]; app.milestones = [];
+  p.panel.refresh(p.cx, true); await settle();
+  assert.equal(p.panel.milestone, null);
+  assert.deepEqual(p.panel.rows().filter(r => r.i).map(r => r.i.number).sort(), [2, 3]);
+  assert.ok(!(await says(p)).includes("No open issues"));
+  p.panel.setMilestone(NONE, p.cx);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.equal(p.panel.milestone, NONE, "No milestone is always there");
+});
+
+test("a denied older read of one state leaves a newer read of another state alone", async () => {
+  const p = await open({ issues: [node(1)], closed: [gone(9)] });
+  const held = holding("OPEN", p);
+  p.panel.refresh(p.cx, true); await settle();
+  p.panel.setState("closed", p.cx);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.deepEqual(p.panel.issues.map(i => i.number), [9]);
+  held[0].fail("gh: Bad credentials (HTTP 401)"); await settle();
+  assert.deepEqual(p.panel.issues.map(i => i.number), [9]);
+  assert.ok(p.panel.kept("me/a", null, "closed"), "its kept list stays");
+});
+
+test("a failed read of one state shows no error over another", async () => {
+  const p = await open({ issues: [node(1)], closed: [gone(9)] });
+  p.panel.setState("closed", p.cx); await settle();
+  p.panel.setState("open", p.cx); await settle();
+  const held = holding("OPEN", p);
+  p.panel.refresh(p.cx, true); await settle();
+  const fetched = p.panel.kept("me/a", null, "closed").fetched;
+  p.panel.setState("closed", p.cx); await settle();
+  held[0].fail("gh: HTTP 502"); await settle();
+  assert.deepEqual([p.panel.error, p.panel.fetched, p.panel.issues.map(i => i.number)], [null, fetched, [9]]);
+});
+
+test("switching state clears a shown error", async () => {
+  const p = await open({ issues: [node(1)], closed: [gone(9)] });
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => args[1] === "graphql" ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.ok(p.panel.error);
+  app.exec = run;
+  p.panel.setState("closed", p.cx);
+  assert.equal(p.panel.error, null);
+});
+
+test("an open list cut at the read limit says so in All and with a milestone", async () => {
+  const v1 = { number: 1, title: "v1", dueOn: null };
+  const p = await open({ issues: [node(1, { milestone: v1 }), node(2)], closed: [gone(9)], labels: ["bug"], total: 812, closedTotal: 100, more: true, milestones: [v1] });
+  p.panel.setState("all", p.cx); await settle();
+  assert.ok((await says(p)).some(t => t.startsWith("10 of 812 open · 1 closed")), (await says(p)).join("|"));
+  p.panel.setState("open", p.cx); await settle();
+  p.panel.setMilestone(1, p.cx);
+  assert.ok((await says(p)).some(t => t.startsWith("5 open · first 10 of 812 read")), (await says(p)).join("|"));
+});

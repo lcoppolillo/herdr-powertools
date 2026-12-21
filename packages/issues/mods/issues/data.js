@@ -53,7 +53,7 @@ export function isDenied(error) {
 }
 
 // The issues of one state (the last changed; open ones at most 500, closed ones one page of 100), how
-// many there are in all (`total`), whether the repository has priority labels (`ranked`): among its first
+// many there are in all (`total`) and how many of them are open (`openTotal`), whether the repository has priority labels (`ranked`): among its first
 // 100, also the ones no open issue carries, or on an open issue, the open milestones (`milestones`) and
 // whether the repository uses a native Priority field (`fielded`). `state` is open, closed, or all
 // (the open ones, then the closed page). `go()` is asked before each page after the first: once it
@@ -61,7 +61,7 @@ export function isDenied(error) {
 export async function fetchIssues(repo, root, on, go = () => true, { state = "open" } = {}) {
   const [name, owner, host = HOST] = repo.split("/").reverse();
   const all = [];
-  let ranked = false, total = 0, milestones = [], fields = true, first = true;
+  let ranked = false, total = 0, openTotal = 0, milestones = [], fields = true, first = true;
   for (const states of state === "all" ? ["open", "closed"] : [state]) {
     let cursor = null, count = 0;
     for (let page = 0; page < (states === "open" ? PAGES : 1); page++) {
@@ -89,12 +89,13 @@ export async function fetchIssues(repo, root, on, go = () => true, { state = "op
       cursor = issues.pageInfo.endCursor;
     }
     total += count;
+    if (states === "open") openTotal = count;
   }
   // A repository that uses the field takes its priority from it alone: an issue with no value has none,
   // whatever its labels say, so the two sources never mix within one list.
   const fielded = all.some(i => i.priorityFrom === "field");
   if (fielded) for (const i of all) if (i.priorityFrom !== "field") Object.assign(i, { priority: null, priorityFrom: null });
-  return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null), milestones, fielded };
+  return { issues: all, total, openTotal, ranked: ranked || all.some(i => i.priority !== null), milestones, fielded };
 }
 
 const dueOf = date => date ? Date.parse(date) : null;
@@ -165,9 +166,9 @@ export function classify(names, issueType = null) {
   };
 }
 
-// The level a Priority field value names (`High`, `P2`, `Urgent`), 0 to 3, or null when it is a word
-// no level goes by.
-export const priorityFromField = name => name ? priorityWord(name.toLowerCase()) : null;
+// The level a Priority field value names (`High`, `P2`, `Urgent`, `P1: High`), 0 to 3, or null when it
+// is a word no level goes by.
+export const priorityFromField = name => name ? priorityWord(name.toLowerCase()) ?? priorityOf(name) : null;
 
 export const isPriority = name => priorityOf(name) !== null;
 

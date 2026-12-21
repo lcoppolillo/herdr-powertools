@@ -125,6 +125,11 @@ test("field values name levels", () => {
   for (const [name, level] of Object.entries(levels)) assert.equal(priorityFromField(name), level, name);
 });
 
+test("Priority field values with a level prefix name their level", () => {
+  const levels = { "P1: High": 1, "P0 - Critical": 0, "P2 (Medium)": 2, "High": 1, "Whatever": null };
+  for (const [name, level] of Object.entries(levels)) assert.equal(priorityFromField(name), level, name);
+});
+
 test("closed reads ask for CLOSED once", async () => {
   const closedNode = node(9, { state: "CLOSED", closedAt: "2026-02-03T00:00:00Z" });
   const closed = await reads([node(1), closedNode], { state: "closed" });
