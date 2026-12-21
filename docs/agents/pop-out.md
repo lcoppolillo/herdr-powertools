@@ -22,6 +22,11 @@ Not a clone.
 | `pop-out.files` | Files | Cmd+Alt+F | Alt+Shift+X |
 | `pop-out.git` | Git, pinned to the focused terminal's folder | Cmd+Alt+G | Alt+Shift+G |
 
+Install the mod before adding its keys. A `keys.json` saved while `mods/pop-out` does not exist yet
+leaves these keys doing nothing, with no error, until `keys.json` is saved again; the palette and
+`herdr-app do pop-out.<command>` still work. Seen in Herdr 0.1.21 when the keys were written one
+second before the mod was copied.
+
 ## State
 
 Shared `pop-out.windows`: the open windows' overlay ids by key (`pop-out:<kind>`). Herdr keeps each
@@ -44,4 +49,4 @@ key's spot. Nothing else is stored.
 ## Tried by hand
 
 Opening and closing each kind with its command, and `toggle` on Files in the panel (Herdr 0.1.21,
-Linux). Not tried from a shell: clicking ✕, dragging, a remote space, macOS keys.
+Linux). The keys and ✕ were tried by hand on Linux. Not tried: dragging, a remote space, macOS keys.
