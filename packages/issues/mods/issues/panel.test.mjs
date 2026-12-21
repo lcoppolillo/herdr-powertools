@@ -904,6 +904,17 @@ test("writes() lets through only the panel's own reads", () => {
   }
 });
 
+test("writes() lets through the runs read and the search read, and nothing near them", () => {
+  const url = "repos/me/a/actions/runs?per_page=100", host = ["--hostname", "github.com"];
+  const search = (query, text = "repo:me/a is:issue x") => ["api", "graphql", ...host, "-f", `query=${query}`, "-f", `search=${text}`];
+  const q = "query($search:String!){search(query:$search,type:ISSUE,first:50){issueCount}}";
+  for (const args of [["api", ...host, url], search(q)]) assert.equal(writes("gh", args), null, args.join(" "));
+  for (const args of [["api", ...host, url, "-f", "per_page=100"], ["api", ...host, url, "-X", "GET"], ["api", ...host, url, "--method=GET"], ["api", ...host, url, "--paginate"],
+    ["api", ...host, url, "--input", "f.json"], ["api", ...host, "repos/me/a/actions/runs/1/rerun"], ["api", ...host, `${url}&x=1`], search("mutation{x}")]) {
+    assert.ok(writes("gh", args), args.join(" "));
+  }
+});
+
 test("a write before a second open() still fails the test", async () => {
   await open();
   await app.exec("git", ["push"]);
@@ -960,4 +971,323 @@ test("Copy for agent on a pull request says so", async () => {
   const p = await open({ kept: { tab: "pulls" }, pulls: [pull(7, { title: "Fix it" })] });
   p.panel.copyForAgent(p.panel.pulls[0], p.cx);
   assert.match(app.copied, /^GitHub pull request me\/a#7: Fix it\n/);
+});
+
+// ---- The CI tab ----
+
+const isRuns = args => args[0] === "api" && /actions\/runs\?/.test(args[3] ?? "");
+const runReads = () => app.calls.filter(isRuns).length;
+// A run as `gh api` gives it, `at` minutes ago.
+const wf = (id, name, { branch = "main", event = "push", status = "completed", conclusion = "success", at = id } = {}) => ({ id, name, head_branch: branch, event, status, conclusion,
+  html_url: `https://x/runs/${id}`, created_at: new Date(Date.now() - at * 60000).toISOString() });
+const board = [wf(1, "Build", { conclusion: "failure" }), wf(2, "Lint"), wf(3, "Deploy", { status: "in_progress", conclusion: null }), wf(4, "Test", { branch: "refs/pull/9/head", event: "pull_request" }), wf(5, "Build", { at: 90 })];
+
+test("the CI tab reads the runs once when it shows", async () => {
+  const p = await open({ issues: [node(1)], runs: board });
+  p.panel.setTab("runs", p.cx); await settle();
+  assert.equal(runReads(), 1);
+  assert.deepEqual([p.panel.runs.length, p.panel.runsTotal, stored.getItem("tab")], [5, 5, '"runs"']);
+  assert.equal(p.panel.kept("me/a", null, "runs").runs.length, 5);
+});
+
+test("the Issues tab never reads runs", async () => {
+  const p = await open({ issues: [node(1)], runs: board });
+  await p.draw(); await p.tick(); await p.tick();
+  p.panel.refresh(p.cx, true); await settle();
+  assert.equal(runReads(), 0);
+});
+
+test("switching to CI out of sight reads nothing", async () => {
+  const p = await open({ issues: [node(1)], runs: board });
+  assert.equal(p.panel.repo, "me/a");
+  p.ran(); app.visible = false;
+  p.panel.setTab("runs", p.cx); await settle();
+  assert.deepEqual(p.ran(), []);
+});
+
+test("a refused read drops the runs too", async () => {
+  const p = await open({ issues: [node(1)], closed: [], pulls: [pull(7)], runs: board });
+  for (const state of ["closed", "all"]) { p.panel.setState(state, p.cx); await settle(); }
+  p.panel.setTab("pulls", p.cx); await settle();
+  p.panel.setTab("runs", p.cx); await settle();
+  for (const key of ["open", "closed", "all", "pulls", "runs"]) assert.ok(p.panel.kept("me/a", null, key), key);
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => noted(cmd, args) && args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  for (const key of ["open", "closed", "all", "pulls", "runs"]) assert.equal(p.panel.kept("me/a", null, key), undefined, key);
+  assert.deepEqual([p.panel.runs, stored.getItem("cache").includes("me/a")], [[], false]);
+});
+
+test("a failed runs read shows its error only on the CI tab", async () => {
+  const p = await open({ issues: [node(1)], runs: board });
+  const held = heldBy(isRuns);
+  p.panel.setTab("runs", p.cx); await settle();
+  p.panel.setTab("issues", p.cx);
+  held[0].fail("gh: HTTP 502"); await settle();
+  assert.equal(p.panel.error, null);
+  p.panel.setTab("runs", p.cx);
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => noted(cmd, args) && isRuns(args) ? { code: 1, stdout: "", stderr: "gh: HTTP 502" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.equal(p.panel.error, "gh: HTTP 502");
+  p.panel.setTab("issues", p.cx);
+  assert.equal(p.panel.error, null);
+});
+
+test("the CI tab groups runs into Failing, Running and Passed, and names the tab", async () => {
+  const p = await open({ kept: { tab: "runs" }, runs: board });
+  const texts = await says(p);
+  const heads = ["Failing", "Running", "Passed", "Pull requests"];
+  assert.deepEqual(texts.filter(t => heads.includes(t)), heads);
+  assert.deepEqual(p.panel.rows().map(r => r.g.id), ["failing", "failing", "running", "running", "passed", "passed", "pulls"]);
+  for (const want of ["CI", "Build", "Lint", "Deploy", "main · push · 1m ago", "4 workflows · 1 failing · 1 running"]) assert.ok(texts.some(t => t.startsWith(want)), `${want} in ${texts.join("|")}`);
+  assert.ok(!texts.includes("Open") && !texts.includes("Group by"), "no state row, no Group by");
+});
+
+test("the Pull requests group starts folded, and opening it is kept", async () => {
+  const p = await open({ kept: { tab: "runs" }, runs: board });
+  await p.draw();
+  assert.deepEqual(p.panel.rows().filter(r => r.g.id === "pulls").length, 1);
+  p.panel.toggle("pulls", p.cx);
+  assert.deepEqual(p.panel.rows().filter(r => r.g.id === "pulls").map(r => r.i?.last.workflow ?? null), [null, "Test"]);
+  assert.deepEqual([...p.panel.collapsed], ["runs:pulls:open"]);
+  p.panel.toggle("failing", p.cx);
+  assert.deepEqual([...p.panel.collapsed].sort(), ["runs:failing", "runs:pulls:open"]);
+});
+
+test("rows() stays one to one with the list on the CI tab", async () => {
+  const p = await open({ kept: { tab: "runs" }, runs: board });
+  p.panel.toggle("pulls", p.cx);
+  await p.draw();
+  assert.equal(p.panel.rows().length, 8);
+  p.panel.expand("Build\nmain", p.cx);
+  assert.equal(p.panel.rows().length, 8, "unfolding a workflow adds no row");
+  p.panel.moveTo(p.panel.rows(), 1);
+  assert.deepEqual(p.panel.cursor, { group: "failing", number: "Build\nmain" });
+  p.panel.handle.focus();
+  p.panel.listKey({ key: "down", modifiers: {} }, p.cx);
+  assert.deepEqual(p.panel.cursor, { group: "running", number: null });
+});
+
+test("an unfolded workflow lists its earlier runs and opens each", async () => {
+  const p = await open({ kept: { tab: "runs" }, runs: board });
+  p.panel.expand("Build\nmain", p.cx);
+  const texts = await says(p);
+  assert.ok(texts.includes("Open on GitHub ↗"), texts.join("|"));
+  p.panel.open("https://x/runs/5", p.cx);
+  assert.deepEqual(app.urls, ["https://x/runs/5"]);
+  p.panel.handle.focus(); p.panel.cursor = { group: "failing", number: "Build\nmain" };
+  p.panel.listKey({ key: "o", modifiers: {} }, p.cx);
+  assert.deepEqual(app.urls.at(-1), "https://x/runs/1");
+});
+
+test("a repository without runs shows No workflow runs, not an error", async () => {
+  const p = await open({ kept: { tab: "runs" } });
+  const texts = await says(p);
+  assert.ok(texts.includes("No workflow runs"));
+  assert.equal(p.panel.error, null);
+});
+
+test("typing on the CI tab filters the board without running gh", async () => {
+  const p = await open({ kept: { tab: "runs" }, runs: board });
+  await p.draw(); p.ran();
+  p.panel.query.set_value("deploy");
+  const texts = await says(p);
+  assert.deepEqual(p.ran(), []);
+  assert.ok(texts.includes("1 of 4 match") && texts.includes("Deploy") && !texts.includes("Lint"), texts.join("|"));
+  assert.deepEqual(p.panel.rows().map(r => r.g.id), ["running", "running"]);
+  p.panel.query.set_value("zzz");
+  assert.ok((await says(p)).includes("No workflows match"));
+  assert.ok((await textsOf(p, "tips")).includes("Search workflows, branches and events"));
+});
+
+test("the CI summary counts only the board's Failing and Running groups", async () => {
+  const p = await open({ kept: { tab: "runs" }, runs: [wf(1, "Checks", { branch: "refs/pull/1/head", event: "pull_request", conclusion: "failure" }), wf(2, "Checks")] });
+  const texts = await says(p);
+  assert.ok(texts.includes("2 workflows"), texts.join("|"));
+  assert.ok(!texts.some(t => t.includes("failing")), texts.join("|"));
+});
+
+// ---- Search on GitHub ----
+
+const isSearch = args => args.some(a => a.startsWith("search="));
+const searches = () => app.calls.filter(isSearch);
+const submit = (p, e = {}) => p.panel.query.handlers.submit(e, p.cx);
+const found = [pull(3, { title: "Found one" })];
+// An issue as the search answers it (the Issues tab) with its own title.
+const hit = number => node(number, { title: `Found ${number}` });
+
+test("typing runs no gh", async () => {
+  const p = await open({ issues: [node(1)] });
+  await p.draw(); p.ran();
+  p.panel.query.set_value("zzz");
+  await p.draw();
+  assert.deepEqual([p.ran(), searches().length], [[], 0]);
+});
+
+test("Enter in the field moves to the list and runs no gh", async () => {
+  const p = await open({ issues: [node(1)] });
+  await p.draw(); p.ran();
+  p.panel.query.set_value("t1");
+  submit(p); await settle();
+  assert.deepEqual([p.ran(), p.panel.handle.is_focused()], [[], true]);
+});
+
+test("Ctrl or Cmd+Enter searches GitHub once", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(9)] });
+  p.panel.query.set_value("login bug");
+  p.ran();
+  submit(p, { secondary: true }); await settle();
+  assert.equal(searches().length, 1);
+  assert.equal(searches()[0].find(a => a.startsWith("search=")), "search=repo:me/a is:issue login bug is:open");
+  assert.deepEqual(p.panel.found.items.map(i => i.number), [9]);
+  const q = await open({ kept: { tab: "pulls" }, pulls: [pull(7)], found });
+  q.panel.query.set_value("fix");
+  submit(q, { secondary: true }); await settle();
+  assert.equal(searches()[0].find(a => a.startsWith("search=")), "search=repo:me/a is:pr fix is:open");
+});
+
+test("an empty field searches nothing", async () => {
+  const p = await open({ issues: [node(1)] });
+  p.ran();
+  p.panel.query.set_value("   ");
+  submit(p, { secondary: true }); p.panel.searchGitHubFor(p.cx); await settle();
+  assert.deepEqual([searches().length, p.panel.found], [0, null]);
+});
+
+test("the Search GitHub row is the list's last child, or its first with no local match", async () => {
+  const p = await open({ issues: [node(1), node(2)] });
+  await p.draw();
+  assert.ok(!p.panel.rows().some(r => r.gh), "no text, no row");
+  p.panel.query.set_value("t1");
+  let rows = p.panel.rows();
+  assert.deepEqual([rows.at(-1).gh, rows.filter(r => r.gh).length], [true, 1]);
+  assert.ok(rows.length > 1 && rows.slice(0, -1).some(r => r.i), "after the local matches");
+  const texts = await says(p);
+  assert.ok(texts.includes("Search GitHub for “t1”"), texts.join("|"));
+  p.panel.query.set_value("nothing");
+  rows = p.panel.rows();
+  assert.deepEqual(rows.map(r => Boolean(r.gh)), [true]);
+  const q = await open({ kept: { tab: "pulls" }, pulls: [pull(7)] });
+  q.panel.query.set_value("x");
+  assert.equal(q.panel.rows().at(-1).gh, true);
+  const c = await open({ kept: { tab: "runs" }, runs: board });
+  c.panel.query.set_value("build");
+  assert.ok(!c.panel.rows().some(r => r.gh), "not on CI");
+});
+
+test("Enter on the Search GitHub row searches GitHub", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(9)] });
+  await p.draw();
+  p.panel.query.set_value("zzz");
+  p.ran();
+  p.panel.moveTo(p.panel.rows(), 0);
+  p.panel.handle.focus();
+  p.panel.listKey({ key: "left", modifiers: {} }, p.cx);
+  assert.equal(searches().length, 0, "left does not fold the row away");
+  p.panel.listKey({ key: "enter", modifiers: {} }, p.cx); await settle();
+  assert.equal(searches().length, 1);
+  assert.deepEqual(p.panel.found.items.map(i => i.number), [9]);
+  const r = await open({ issues: [node(1)], found: [hit(9)] });
+  r.panel.query.set_value("zzz");
+  r.panel.clicked({ id: "github-search" }); r.panel.searchGitHubFor(r.cx); await settle();
+  assert.equal(searches().length, 1, "a click on the row asks once too");
+});
+
+test("GitHub results replace the list and say how many matched", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(8), hit(9)], foundTotal: 120 });
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  const texts = await says(p);
+  assert.ok(texts.includes("GitHub: zzz · 120 (first 50)"), texts.join("|"));
+  assert.deepEqual(p.panel.rows().map(r => r.i?.number ?? r.g.title), ["GitHub", 8, 9]);
+  assert.ok(!texts.includes("Search GitHub for “zzz”"));
+  app.foundTotal = null; app.found = [hit(8)];
+  p.panel.searchGitHubFor(p.cx); await settle();
+  assert.ok((await says(p)).includes("GitHub: zzz · 1"));
+  const q = await open({ kept: { tab: "pulls" }, pulls: [pull(7)], found });
+  q.panel.query.set_value("fix");
+  q.panel.searchGitHubFor(q.cx); await settle();
+  assert.deepEqual(q.panel.rows().map(r => r.i?.number ?? r.g.title), ["GitHub", 3]);
+  assert.ok((await says(q)).includes("GitHub: fix · 1"));
+  p.panel.found.loading = true;
+  assert.ok((await says(p)).includes("Searching GitHub…"));
+});
+
+test("Escape closes the results first and keeps the text", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(9)] });
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  assert.ok(p.panel.searchKey("escape", p.cx));
+  assert.deepEqual([p.panel.found, p.panel.query.value()], [null, "zzz"]);
+  assert.ok(p.panel.searchKey("escape", p.cx));
+  assert.equal(p.panel.query.value(), "");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  assert.equal(p.panel.found, null, "an empty field searches nothing");
+});
+
+test("a failed search shows its error and keeps the kept lists", async () => {
+  const p = await open({ issues: [node(1)] });
+  await p.draw();
+  const before = stored.getItem("cache");
+  const held = heldBy(isSearch);
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  held[0].fail("gh: Bad credentials (HTTP 401)"); await settle();
+  assert.ok((await says(p)).includes("GitHub: zzz · gh: Bad credentials (HTTP 401)"));
+  assert.deepEqual([p.panel.error, p.panel.issues.map(i => i.number), p.panel.kept("me/a", null) !== undefined, stored.getItem("cache")], [null, [1], true, before]);
+});
+
+test("the results are not stored", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(9)] });
+  await p.draw();
+  const before = [stored.getItem("cache"), stored.getItem("collapsed")];
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle(); await p.draw();
+  assert.deepEqual([stored.getItem("cache"), stored.getItem("collapsed")], before);
+  assert.ok(![...p.panel.cache.values()].some(e => e.issues?.some(i => i.number === 9)));
+});
+
+test("the later of two searches wins even if the first answers last", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(9)] });
+  const held = heldBy(isSearch);
+  p.panel.query.set_value("one");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  p.panel.query.set_value("two");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  assert.equal(held.length, 2);
+  app.found = [hit(2)]; held[1].release(); await settle();
+  app.found = [hit(1)]; held[0].release(); await settle();
+  assert.deepEqual([p.panel.found.text, p.panel.found.items.map(i => i.number)], ["two", [2]]);
+});
+
+test("a search that answers after a tab change is not shown", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7)], found: [hit(9)] });
+  const held = heldBy(isSearch);
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.equal(p.panel.found, null);
+  held[0].release(); await settle();
+  assert.equal(p.panel.found, null);
+});
+
+test("a search that answers after the repository changed is not shown", async () => {
+  const p = await open({ issues: [node(1)], found: [hit(9)] });
+  const held = heldBy(isSearch);
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  app.folder = "/b"; await p.draw();
+  assert.deepEqual([p.panel.repo, p.panel.found], ["me/b", null]);
+  held[0].release(); await settle();
+  assert.equal(p.panel.found, null);
+});
+
+test("changing the state closes the results", async () => {
+  const p = await open({ issues: [node(1)], closed: [], found: [hit(9)] });
+  p.panel.query.set_value("zzz");
+  p.panel.searchGitHubFor(p.cx); await settle();
+  assert.ok(p.panel.found);
+  p.panel.setState("closed", p.cx); await settle();
+  assert.equal(p.panel.found, null);
 });

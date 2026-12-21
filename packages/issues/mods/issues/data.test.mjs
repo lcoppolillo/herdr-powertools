@@ -8,7 +8,7 @@ import { data, app, open, node, pull, rollup, writes } from "../../../../docs/te
 afterEach(() => { assert.deepEqual(app.violations ?? [], [], "a program that writes was run"); app.violations = []; });
 const noted = (cmd, args) => { const wrote = writes(cmd, args); if (wrote) app.violations.push(wrote); };
 
-const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, priorityFromField, filterMilestone, NONE } = data;
+const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, fetchRuns, searchGitHub, withState, runGroup, runsLabel, runBoard, searchRuns, priorityFromField, filterMilestone, NONE } = data;
 
 test("priority labels in the spellings repositories use, from 0 (most urgent) to 3", () => {
   const priorities = {
@@ -352,4 +352,199 @@ test("check states: timed out and cancelled fail, queued runs, neutral and stale
 test("a pull request with running checks and changes requested is in Checks running", () => {
   const p = { number: 1, updated: 1, draft: false, review: "changes", checks: checksOf(rollup({ runs: { IN_PROGRESS: 1 } })) };
   assert.deepEqual(pullGroups([p]).map(g => g.id), ["running"]);
+});
+
+// ---- CI runs ----
+
+const run = (id, { workflow = "Checks", branch = "main", event = "push", status = "completed", conclusion = "success", at = id } = {}) =>
+  ({ id, workflow, branch, event, status, conclusion, url: `https://x/runs/${id}`, at });
+const raw = (id, over = {}) => ({ id, name: "Checks", head_branch: "main", event: "push", status: "completed", conclusion: "success", html_url: `https://x/runs/${id}`,
+  created_at: "2026-01-02T03:04:05Z", run_number: 9, actor: { login: "ana" }, ...over });
+const answering = answer => { app.exec = async (cmd, args, opts) => { noted(cmd, args); app.calls.push(Object.assign([...args], opts)); return answer(args); }; };
+
+test("fetchRuns reads one page of runs with the parameters in the URL", async () => {
+  await open();
+  answering(() => ({ code: 0, stdout: JSON.stringify({ total_count: 0, workflow_runs: [] }), stderr: "" }));
+  app.calls = [];
+  await fetchRuns("me/a", "/a", null);
+  await fetchRuns("git.example.com/me/a", "/a", null);
+  assert.deepEqual(app.calls.map(a => [...a]), [
+    ["api", "--hostname", "github.com", "repos/me/a/actions/runs?per_page=100"],
+    ["api", "--hostname", "git.example.com", "repos/me/a/actions/runs?per_page=100"]]);
+});
+
+test("fetchRuns keeps eight fields of each run", async () => {
+  await open();
+  answering(() => ({ code: 0, stdout: JSON.stringify({ total_count: 120, workflow_runs: [raw(1), raw(2, { head_branch: null, conclusion: null, status: "queued" })] }), stderr: "" }));
+  const { runs, total } = await fetchRuns("me/a", "/a", null);
+  assert.equal(total, 120);
+  assert.deepEqual(Object.keys(runs[0]), ["id", "workflow", "branch", "event", "status", "conclusion", "url", "at"]);
+  assert.deepEqual(runs[0], { id: 1, workflow: "Checks", branch: "main", event: "push", status: "completed", conclusion: "success", url: "https://x/runs/1", at: Date.parse("2026-01-02T03:04:05Z") });
+  assert.equal(runs[1].branch, "");
+  assert.equal(runs[1].conclusion, null);
+});
+
+test("fetchRuns treats a 404 as no runs", async () => {
+  await open();
+  answering(() => ({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }));
+  assert.deepEqual(await fetchRuns("me/a", "/a", null), { runs: [], total: 0 });
+});
+
+test("fetchRuns throws on a refused read", async () => {
+  await open();
+  answering(() => ({ code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" }));
+  await assert.rejects(fetchRuns("me/a", "/a", null), /HTTP 401/);
+});
+
+test("runGroup sorts a run by what it says, pull request runs first", () => {
+  const table = [
+    [{ status: "in_progress", conclusion: null }, "running"], [{ status: "queued", conclusion: null }, "running"],
+    [{ conclusion: "failure" }, "failing"], [{ conclusion: "timed_out" }, "failing"], [{ conclusion: "startup_failure" }, "failing"],
+    [{ conclusion: "success" }, "passed"],
+    [{ conclusion: "cancelled" }, "other"], [{ conclusion: "skipped" }, "other"], [{ conclusion: "neutral" }, "other"], [{ conclusion: "stale" }, "other"],
+    [{ conclusion: "action_required" }, "other"], [{ conclusion: null }, "other"],
+    [{ branch: "refs/pull/129/head", event: "dynamic", conclusion: "success" }, "pulls"],
+    [{ event: "pull_request", conclusion: "failure" }, "pulls"], [{ event: "pull_request_target" }, "pulls"],
+  ];
+  for (const [over, group] of table) assert.equal(runGroup(run(1, over)), group, JSON.stringify(over));
+});
+
+test("runsLabel marks a run by its group, and a pull request run by its conclusion", () => {
+  assert.equal(runsLabel(run(1)), "✓");
+  assert.equal(runsLabel(run(1, { conclusion: "failure" })), "✗");
+  assert.equal(runsLabel(run(1, { status: "in_progress", conclusion: null })), "●");
+  assert.equal(runsLabel(run(1, { conclusion: "cancelled" })), "–");
+  assert.equal(runsLabel(run(1, { event: "pull_request", conclusion: "failure" })), "✗");
+});
+
+test("runBoard keeps the last run of each workflow and branch", () => {
+  const board = runBoard([run(1, { at: 1 }), run(2, { at: 3 }), run(3, { at: 2, conclusion: "failure" }), run(4, { workflow: "Nightly", at: 5, conclusion: "failure" })]);
+  assert.deepEqual(board.map(g => [g.id, g.rows.map(r => r.last.workflow)]), [["failing", ["Nightly"]], ["passed", ["Checks"]]]);
+  assert.deepEqual(board[1].rows[0].history.map(r => r.at), [2, 1]);
+  assert.equal(board[1].rows[0].key, "Checks\nmain");
+});
+
+test("runBoard orders groups failing, running, passed, other, pulls and drops empty ones", () => {
+  const runs = [run(1, { event: "pull_request" }), run(2, { workflow: "A", conclusion: "cancelled" }), run(3, { workflow: "B" }),
+    run(4, { workflow: "C", status: "in_progress", conclusion: null }), run(5, { workflow: "D", conclusion: "failure" })];
+  assert.deepEqual(runBoard(runs).map(g => g.id), ["failing", "running", "passed", "other", "pulls"]);
+  assert.deepEqual(runBoard([run(1)]).map(g => g.id), ["passed"]);
+  assert.deepEqual(runBoard([]), []);
+});
+
+test("runBoard sorts rows in a group by their last run, newest first", () => {
+  const board = runBoard([run(1, { workflow: "A", at: 10 }), run(2, { workflow: "B", at: 30 }), run(3, { workflow: "C", at: 20 })]);
+  assert.deepEqual(board[0].rows.map(r => r.last.workflow), ["B", "C", "A"]);
+});
+
+test("runBoard keeps the same workflow on two branches apart", () => {
+  const board = runBoard([run(1, { branch: "main" }), run(2, { branch: "dev" })]);
+  assert.equal(board[0].rows.length, 2);
+});
+
+test("searchRuns matches workflow, branch and event", () => {
+  const rows = runBoard([run(1, { workflow: "Nightly", event: "schedule" }), run(2, { workflow: "Checks", branch: "dev" })])[0].rows;
+  assert.deepEqual(searchRuns(rows, "nightly").map(r => r.last.workflow), ["Nightly"]);
+  assert.deepEqual(searchRuns(rows, "dev").map(r => r.last.workflow), ["Checks"]);
+  assert.deepEqual(searchRuns(rows, "schedule").map(r => r.last.workflow), ["Nightly"]);
+  assert.equal(searchRuns(rows, "").length, 2);
+});
+
+// ---- Search on GitHub ----
+
+const found = async (nodes, { total = nodes.length, text = "bug", kind = "issue", state = "open", fielded = false, repo = "me/a", answer } = {}) => {
+  await open({ found: nodes, foundTotal: total });
+  app.calls.length = 0;
+  if (answer) answering(answer);
+  return { result: await searchGitHub(repo, "/a", null, text, { kind, state, fielded }), calls: app.calls.map(a => [...a]) };
+};
+
+test("withState adds the state the selector says, unless the text already says one", () => {
+  const table = [["bug", "open", "bug is:open"], ["bug", "closed", "bug is:closed"], ["bug", "all", "bug"],
+    ["is:closed bug", "open", "is:closed bug"], ["state:open x", "closed", "state:open x"], ["IS:OPEN x", "closed", "IS:OPEN x"]];
+  for (const [text, state, want] of table) assert.equal(withState(text, state), want, `${text} / ${state}`);
+});
+
+test("searchGitHub sends the user's text only as the search variable", async () => {
+  const evil = 'x") { mutation';
+  const a = await found([], { text: evil }), b = await found([], { text: "" });
+  const queryOf = calls => calls[0].find(x => x.startsWith("query="));
+  assert.equal(queryOf(a.calls), queryOf(b.calls));
+  assert.ok(!queryOf(a.calls).includes("mutation"));
+  assert.equal(a.calls[0].slice(0, 4).join(" "), "api graphql --hostname github.com");
+  assert.ok(a.calls[0].find(x => x.startsWith("search=")).endsWith(evil + " is:open"));
+  assert.ok(!a.calls[0].includes("-F"));
+  assert.deepEqual(a.calls[0].filter((x, i) => a.calls[0][i - 1] === "-f").map(x => x.split("=")[0]), ["query", "search"]);
+});
+
+test("searchGitHub asks for issues or pull requests and the state", async () => {
+  const search = async opts => (await found([], opts)).calls[0].find(x => x.startsWith("search="));
+  assert.equal(await search({ text: "bug" }), "search=repo:me/a is:issue bug is:open");
+  assert.equal(await search({ text: "bug", kind: "pr", state: "closed" }), "search=repo:me/a is:pr bug is:closed");
+  assert.equal(await search({ text: "bug", state: "all" }), "search=repo:me/a is:issue bug");
+  const other = (await found([], { repo: "git.example.com/me/a" })).calls[0];
+  assert.deepEqual([other[other.indexOf("--hostname") + 1], other.find(x => x.startsWith("search="))], ["git.example.com", "search=repo:me/a is:issue bug is:open"]);
+  const issueQuery = (await found([])).calls[0].find(x => x.startsWith("query="));
+  const prQuery = (await found([], { kind: "pr" })).calls[0].find(x => x.startsWith("query="));
+  assert.match(issueQuery, /\.\.\. on Issue\{/);
+  assert.match(prQuery, /\.\.\. on PullRequest\{/);
+  assert.match(issueQuery, /search\(type:ISSUE, query:\$search, first:50\)/);
+});
+
+test("searchGitHub returns issues shaped like fetchIssues", async () => {
+  const n = node(7, { title: "Crash", names: ["bug", "P1"], milestone: { number: 2, title: "v2", dueOn: null } });
+  const { result } = await found([{}, n], { total: 120 });
+  assert.equal(result.total, 120);
+  assert.equal(result.items.length, 1);
+  const [i] = result.items;
+  assert.deepEqual([i.number, i.title, i.names, i.milestone, i.priority, i.state], [7, "Crash", ["bug", "P1"], { number: 2, title: "v2", due: null }, 1, "open"]);
+  const read = (await reads([n])).result.issues[0];
+  assert.deepEqual(i, read);
+});
+
+test("searchGitHub returns pull requests shaped like fetchPulls", async () => {
+  const p = pull(4, { title: "Fix", review: "APPROVED", checks: rollup({ runs: { FAILURE: 1, SUCCESS: 2 } }) });
+  const { result } = await found([p], { kind: "pr", total: 1 });
+  assert.equal(result.total, 1);
+  const [x] = result.items;
+  assert.deepEqual([x.number, x.review, x.checks.state, checksLabel(x.checks)], [4, "approved", "failed", "✗ 1/3"]);
+  assert.deepEqual(x, (await pulls([p])).pulls[0]);
+});
+
+test("searchGitHub retries without issue fields on an old host", async () => {
+  const queries = [];
+  const { result } = await found([], { answer: args => {
+    const q = args.find(a => a.startsWith("query="));
+    queries.push(q);
+    return q.includes("issueFieldValues") ? { code: 1, stdout: "", stderr: "Field 'issueFieldValues' doesn't exist on type 'Issue'" }
+      : { code: 0, stderr: "", stdout: JSON.stringify({ data: { search: { issueCount: 1, nodes: [node(1)] } } }) };
+  } });
+  assert.equal(queries.length, 2);
+  assert.ok(queries[0].includes("issueFieldValues") && !queries[1].includes("issueFieldValues"));
+  assert.deepEqual(result.items.map(i => i.number), [1]);
+});
+
+test("searchGitHub takes the priority from the field alone when the repository uses it", async () => {
+  const nodes = [node(1, { names: ["P0"] }), node(2, { names: ["P1"], ...field("Medium") })];
+  const [a, b] = (await found(nodes, { fielded: true })).result.items;
+  assert.deepEqual([a.priority, a.priorityFrom, b.priority, b.priorityFrom], [null, null, 2, "field"]);
+  const [c] = (await found([node(3, { names: ["P1"] })], { fielded: false })).result.items;
+  assert.deepEqual([c.priority, c.priorityFrom], [1, "label"]);
+});
+
+test("searchGitHub throws on a failed read", async () => {
+  await assert.rejects(found([], { answer: () => ({ code: 1, stdout: "", stderr: "GraphQL: Something broke" }) }), /Something broke/);
+});
+
+test("every read the mod runs passes the read-only guard, the runs and the search included", async () => {
+  await open({ found: [node(1)], runs: [raw(1)] });
+  await fetchIssues("me/a", "/a", null);
+  await fetchPulls("me/a", "/a", null);
+  await fetchRuns("me/a", "/a", null);
+  await searchGitHub("me/a", "/a", null, "x", { kind: "issue", state: "open" });
+  app.found = [pull(2)];
+  await searchGitHub("me/a", "/a", null, "x", { kind: "pr", state: "all" });
+  assert.deepEqual(app.violations, []);
+  const { readFileSync } = await import("node:fs");
+  assert.doesNotMatch(readFileSync(new URL("data.js", import.meta.url), "utf8"), /mutation|"-F"|"--paginate"|"--input"/);
 });

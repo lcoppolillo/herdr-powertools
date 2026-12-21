@@ -45,7 +45,7 @@ export class View {}
 const e = globalThis.issuesElement, a = globalThis.issuesApp;
 export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = { vertical: () => { a.bars++; return e(); } }, TextView = e(), Input = e();
 export const ScrollHandle = { new: e };
-export const InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() { a.focus = "search"; }, blur() { this.left = true; } }) };
+export const InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, handlers: {}, on(name, f) { this.handlers[name] = f; }, focus() { a.focus = "search"; }, blur() { this.left = true; } }) };
 `);
 for (const name of ["data.js", "main.js"]) {
   writeFileSync(join(dir, name.replace(".js", ".mjs")), readFileSync(new URL(name, mod), "utf8")
@@ -83,8 +83,8 @@ export const rollup = ({ runs = {}, contexts = {}, nodes = [] } = {}) => {
 };
 
 // Is this program one that writes? Null only for the shapes the panel runs: `git rev-parse --show-toplevel`,
-// `git for-each-ref --format=... refs/heads refs/remotes`, `gh repo view --json url -q .url`, and `gh api graphql --hostname <host>`
-// followed by nothing but `-f key=value` pairs (key: query, owner, name or cursor) whose query is a read.
+// `git for-each-ref --format=... refs/heads refs/remotes`, `gh repo view --json url -q .url`, and `gh api --hostname <host> repos/<o>/<n>/actions/runs?per_page=100`, and `gh api graphql --hostname <host>`
+// followed by nothing but `-f key=value` pairs (key: query, owner, name, cursor or search) whose query is a read.
 // Anything else is described, as a write.
 export const writes = (cmd, args) => {
   const same = (...want) => args.length === want.length && want.every((w, i) => w === args[i]);
@@ -94,8 +94,9 @@ export const writes = (cmd, args) => {
   }
   if (cmd !== "gh") return `${cmd} ${args[0]}`;
   if (same("repo", "view", "--json", "url", "-q", ".url")) return null;
+  if (args.length === 4 && args[0] === "api" && args[1] === "--hostname" && args[2] && /^repos\/[^/?]+\/[^/?]+\/actions\/runs\?per_page=100$/.test(args[3])) return null;
   const rest = args.slice(4);
-  const pairs = rest.length > 0 && rest.length % 2 === 0 && rest.every((a, i) => i % 2 === 0 ? a === "-f" : /^(query|owner|name|cursor)=/.test(a));
+  const pairs = rest.length > 0 && rest.length % 2 === 0 && rest.every((a, i) => i % 2 === 0 ? a === "-f" : /^(query|owner|name|cursor|search)=/.test(a));
   const query = rest.find(a => a.startsWith("query="))?.slice(6) ?? "";
   if (args[0] === "api" && args[1] === "graphql" && args[2] === "--hostname" && args[3] && pairs && /^\s*query\b/.test(query)) return null;
   return `gh ${args.join(" ")}`.slice(0, 40).trim();
@@ -109,12 +110,15 @@ export async function open({ kept = {}, ...state } = {}) {
   for (const [k, v] of Object.entries(kept)) stored.setItem(k, JSON.stringify(v));
   app.violations ??= [];
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
-    commands: [], calls: [], texts: null, tips: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false }, state);
+    commands: [], calls: [], texts: null, tips: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false, runs: [], runsTotal: null, found: [], foundTotal: null }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
     const wrote = writes(cmd, args);
     if (wrote) app.violations.push(wrote);
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
     const closed = args.some(a => a.includes("states:CLOSED")), list = closed ? app.closed : app.issues;
+    if (args[0] === "api" && /actions\/runs\?/.test(args[3] ?? "")) return { code: 0, stdout: JSON.stringify({ total_count: app.runsTotal ?? app.runs.length, workflow_runs: app.runs }), stderr: "" };
+    const searched = args.find(a => a.startsWith("search="));
+    if (searched) return { code: 0, stdout: JSON.stringify({ data: { search: { issueCount: app.foundTotal ?? app.found.length, nodes: app.found } } }), stderr: "" };
     const pulling = args.some(a => a.includes("pullRequests("));
     // Each page of pull requests repeats `app.pulls` with its numbers moved up by 1000 a page, so the numbers stay distinct and the 4-page cap reaches 200 (listing one twice is tested in data.test.mjs with its own pager).
     const page = Number(args.find(a => a.startsWith("cursor="))?.slice(7).replace("page", "") ?? 0);

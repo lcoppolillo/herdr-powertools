@@ -21,13 +21,8 @@ const PULL_PAGES = 4;
 const STATES = { open: "OPEN", closed: "CLOSED" };
 const FIELDS = "issueFieldValues(first:20){nodes{__typename ... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}}}";
 
-const query = (states, fields) => `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
-nameWithOwner
-labels(first:100){nodes{name}}
-milestones(first:50,states:OPEN,orderBy:{field:DUE_DATE,direction:ASC}){nodes{number title dueOn}}
-issues(first:100,after:$cursor,states:${states},orderBy:{field:UPDATED_AT,direction:DESC}){
-totalCount pageInfo{hasNextPage endCursor}
-nodes{number title url body createdAt updatedAt state closedAt
+// The fields of an issue, shared by the list read and the search.
+const issueNode = fields => `number title url body createdAt updatedAt state closedAt
 milestone{number title dueOn}
 issueType{name}
 ${fields ? FIELDS + "\n" : ""}comments{totalCount}
@@ -36,7 +31,15 @@ labels(first:100){nodes{name color}}
 blockedBy(first:50){nodes{number state title url repository{nameWithOwner}}}
 blocking(first:50){nodes{number state title url repository{nameWithOwner}}}
 parent{number title state url repository{nameWithOwner}}
-subIssuesSummary{total completed}
+subIssuesSummary{total completed}`;
+
+const query = (states, fields) => `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+nameWithOwner
+labels(first:100){nodes{name}}
+milestones(first:50,states:OPEN,orderBy:{field:DUE_DATE,direction:ASC}){nodes{number title dueOn}}
+issues(first:100,after:$cursor,states:${states},orderBy:{field:UPDATED_AT,direction:DESC}){
+totalCount pageInfo{hasNextPage endCursor}
+nodes{${issueNode(fields)}
 }}}}`;
 
 // The arguments of one `gh api graphql` read. `-f`, never `-F`, which sends a repository called `2048` as a
@@ -60,6 +63,14 @@ export async function repoOf(root, on) {
 // GitHub is out of reach or the rate limit is used up: that passes, and says nothing about access.
 export function isDenied(error) {
   return !/rate limit/i.test(error) && /could not resolve to a repository|bad credentials|http 40[13]\b|gh auth login|saml enforcement|not accessible by/i.test(error);
+}
+
+// A repository that uses the Priority field (`forced`, or any issue has a value) takes its priority from
+// it alone: an issue with no value has none. Returns whether it does.
+function onlyField(list, forced = false) {
+  const fielded = forced || list.some(i => i.priorityFrom === "field");
+  if (fielded) for (const i of list) if (i.priorityFrom !== "field") Object.assign(i, { priority: null, priorityFrom: null });
+  return fielded;
 }
 
 // The issues of one state (the last changed; open ones at most 500, closed ones one page of 100), how
@@ -97,9 +108,62 @@ export async function fetchIssues(repo, root, on, go = () => true, { state = "op
   }
   // A repository that uses the field takes its priority from it alone: an issue with no value has none,
   // whatever its labels say, so the two sources never mix within one list.
-  const fielded = all.some(i => i.priorityFrom === "field");
-  if (fielded) for (const i of all) if (i.priorityFrom !== "field") Object.assign(i, { priority: null, priorityFrom: null });
+  const fielded = onlyField(all);
   return { issues: all, total, openTotal, ranked: ranked || all.some(i => i.priority !== null), milestones, fielded };
+}
+
+// The latest runs of GitHub Actions workflows (one page of 100, newest first) and how many the repository
+// has in all (`total`). One plain REST read, trimmed here to the eight fields the board uses. A repository
+// with Actions off, or whose login can't see them, answers 404: that is no runs, not an error.
+export async function fetchRuns(repo, root, on) {
+  const [name, owner, host = HOST] = repo.split("/").reverse();
+  const r = await exec("gh", ["api", "--hostname", host, `repos/${owner}/${name}/actions/runs?per_page=100`], { cwd: root, on, timeout: TIMEOUT });
+  const text = (r.stderr || r.stdout).trim();
+  if (r.code !== 0) {
+    if (/HTTP 404/.test(text)) return { runs: [], total: 0 };
+    throw new Error(text || `gh exited ${r.code}`);
+  }
+  const { workflow_runs, total_count } = JSON.parse(r.stdout) ?? {};
+  if (!Array.isArray(workflow_runs)) throw new Error("GitHub returned no workflow runs");
+  const runs = workflow_runs.map(w => ({ id: w.id, workflow: w.name, branch: w.head_branch ?? "", event: w.event, status: w.status, conclusion: w.conclusion ?? null, url: w.html_url, at: Date.parse(w.created_at) }));
+  return { runs, total: total_count ?? runs.length };
+}
+
+const FAILED_RUNS = ["failure", "timed_out", "startup_failure"];
+
+// Where a run goes on the board. A run for a pull request comes first, whatever it says: its branch is
+// `refs/pull/N/head` or its event is a pull request's (a merge queue or dynamic run has the branch only).
+export function runGroup(run) {
+  if (run.branch.startsWith("refs/pull/") || run.event === "pull_request" || run.event === "pull_request_target") return "pulls";
+  if (run.status !== "completed") return "running";
+  return FAILED_RUNS.includes(run.conclusion) ? "failing" : run.conclusion === "success" ? "passed" : "other";
+}
+
+// One mark for a run: ✓ passed, ✗ failed, ● running, – anything else. A pull request's run takes its conclusion's.
+export function runsLabel(run) {
+  const group = runGroup(run) === "pulls" ? runGroup({ ...run, branch: "", event: "" }) : runGroup(run);
+  return { passed: "✓", failing: "✗", running: "●", other: "–" }[group];
+}
+
+const RUN_GROUPS = ["failing", "running", "passed", "other", "pulls"];
+
+// The board: the last run of each workflow on each branch (`last`, with the earlier ones in `history`,
+// newest first), in the group `last` falls in. Groups in order, empty ones left out, each newest first.
+export function runBoard(runs) {
+  const by = new Map();
+  for (const r of [...runs].sort((a, b) => b.at - a.at)) {
+    const key = `${r.workflow}\n${r.branch}`;
+    if (!by.has(key)) by.set(key, { key, last: r, history: [] });
+    else by.get(key).history.push(r);
+  }
+  const rows = [...by.values()];
+  return RUN_GROUPS.map(id => ({ id, rows: rows.filter(r => runGroup(r.last) === id) })).filter(g => g.rows.length);
+}
+
+// The board rows that match every word typed, in the workflow, the branch or the event.
+export function searchRuns(rows, text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.filter(r => words.every(w => [r.last.workflow, r.last.branch, r.last.event].some(x => x.toLowerCase().includes(w))));
 }
 
 const dueOf = date => date ? Date.parse(date) : null;
@@ -336,18 +400,54 @@ export function forAgent(repo, i, kind = "issue") {
 
 const CHECKS = "commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount checkRunCountsByState{state count} statusContextCountsByState{state count} nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}";
 
-const pullQuery = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
-nameWithOwner
-pullRequests(first:50,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
-totalCount pageInfo{hasNextPage endCursor}
-nodes{number title url body isDraft reviewDecision headRefName updatedAt
+// The fields of a pull request, shared by the list read and the search.
+const PULL_NODE = `number title url body isDraft reviewDecision headRefName updatedAt
 author{login}
 milestone{number title dueOn}
 labels(first:100){nodes{name color}}
 assignees(first:10){nodes{login}}
 closingIssuesReferences(first:50){nodes{number title url repository{nameWithOwner}}}
-${CHECKS}
+${CHECKS}`;
+
+const pullQuery = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+nameWithOwner
+pullRequests(first:50,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
+totalCount pageInfo{hasNextPage endCursor}
+nodes{${PULL_NODE}
 }}}}`;
+
+// One search of the repository's issues or pull requests with GitHub's own syntax. The text goes only in
+// the `search` variable, never into the query; the query is fixed, one of two.
+const searchQuery = (kind, fields) => `query($search:String!){search(type:ISSUE, query:$search, first:50){
+issueCount
+nodes{... on ${kind === "pr" ? `PullRequest{${PULL_NODE}` : `Issue{${issueNode(fields)}`}}}
+}}`;
+
+// `text` with the state the selector says added (`is:open` or `is:closed`), unless it already names one
+// (`is:open`, `is:closed` or `state:`, in any case); All adds nothing.
+export function withState(text, state) {
+  if (state === "all" || /(^|\s)(is:open|is:closed|state:)/i.test(text)) return text;
+  return `${text} is:${state}`;
+}
+
+// What GitHub finds for `text` among the issues (`kind` issue) or pull requests (`kind` pr) of the
+// repository, the first 50, normalized as fetchIssues and fetchPulls do, and how many it found in all
+// (`total`). `fielded` says the repository takes its priority from the Priority field alone.
+export async function searchGitHub(repo, root, on, text, { kind, state, fielded = false }) {
+  const [name, owner, host = HOST] = repo.split("/").reverse();
+  const search = `repo:${owner}/${name} is:${kind} ${withState(text, state)}`;
+  const run = fields => exec("gh", ["api", "graphql", "--hostname", host, "-f", `query=${searchQuery(kind, fields)}`, "-f", `search=${search}`], { cwd: root, on, timeout: TIMEOUT });
+  let r = await run(true);
+  if (r.code !== 0 && kind !== "pr" && /issueFieldValues/.test(r.stderr + r.stdout)) r = await run(false);
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+  const found = JSON.parse(r.stdout)?.data?.search;
+  if (!found) throw new Error("GitHub returned no search results");
+  const nodes = found.nodes.filter(n => n?.number);
+  const own = `${owner}/${name}`;
+  const items = nodes.map(n => kind === "pr" ? normalizePull(n, own) : normalize(n, own));
+  if (kind !== "pr") onlyField(items, fielded);
+  return { items, total: found.issueCount };
+}
 
 // The open pull requests (the last changed, at most four pages of 50) and how many are open in all
 // (`total`). `go()` is asked before each page after the first: once it says no, nothing more is run and
