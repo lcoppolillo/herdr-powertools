@@ -12,12 +12,14 @@ export const BAR = 30;
 // - file-explorer follows the focused terminal by itself.
 // - git-panel refreshes only while its layout block is on screen, unless `root` pins its folder
 //   (its own provision for windows), so a window's copy always gets one.
-// Issues and Search stay out: issues has no `root` and shows nothing in a window while its panel
-// block is hidden; Search was not tried.
+// - issues reads only while its layout block is on screen, unless `root` pins its folder (as
+//   git-panel's), so a window's copy gets one.
+// Search stays out: it was not tried.
 export const KINDS = {
   editor: { mod: "file-editor", title: "Editor" },
   files: { mod: "file-explorer", title: "Files" },
   git: { mod: "git-panel", title: "Git" },
+  issues: { mod: "issues", title: "Issues" },
 };
 const BY_MOD = Object.fromEntries(Object.entries(KINDS).map(([kind, k]) => [k.mod, kind]));
 
@@ -76,7 +78,7 @@ export function windowSpec(kind, { folder = null, file = null } = {}) {
   if (!k) throw new Error(`Unknown pop-out kind: ${kind}`);
   const key = `pop-out:${kind}`;
   const props = kind === "editor" ? { tab: EDITOR_TAB }
-    : kind === "git" && folder?.cwd ? { root: folder.cwd, on: folder.on ?? null }
+    : (kind === "git" || kind === "issues") && folder?.cwd ? { root: folder.cwd, on: folder.on ?? null }
     : undefined;
   // Git names its repository in its own header (it may pick one below the folder): the bar does not.
   const detail = kind === "editor" ? base(file?.path) : "";

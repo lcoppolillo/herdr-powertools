@@ -33,7 +33,7 @@ Each feature has a page with everything it does: every key, limit and edge case.
 | [Power Tools Settings](docs/powertools-settings.md) | Enable features and configure external apps, Quick Actions, Agent Usage and tab labels | `powertools-settings` |
 | [Quick Actions](docs/quick-actions.md) | Run saved commands for the current project | `quick-actions` |
 | [Spotify Mini](docs/spotify-mini.md) | Control the Mac's Spotify player, open a song to save it and open pinned playlists | `spotify-mini` |
-| [Issues](docs/issues.md) | The project's open GitHub issues: what is ready, what waits, and one copied for an agent | `issues` |
+| [Issues](docs/issues.md) | The project's GitHub issues, open or closed: what is ready, what waits, by milestone or assignee, and one copied for an agent | `issues` |
 | [Go To](docs/go-to.md) | Preview waiting agents and jump to a specific pane | `go-to` |
 | [Go to File](docs/go-to-file.md) | Any file of the project, by some of its name | `go-to-file` |
 | [File Explorer](docs/file-actions.md) | The Files panel with icons, change marks, drag and drop and search shortcuts | `file-explorer` |
@@ -149,7 +149,7 @@ See what to start next without leaving the window. The panel groups the project'
 
 ![The Issues panel grouped by what is ready to start and what waits, beside an agent at work](docs/images/issues.webp)
 
-Search in any view, unfold an issue to read it, and **Copy for agent** puts it on the clipboard for the prompt. It only reads, through `gh`. [Everything about issues](docs/issues.md)
+Switch between open, closed and all issues, filter by milestone, group by milestone or assignee, search in any view, unfold an issue to read it, and **Copy for agent** puts it on the clipboard for the prompt. It only reads, through `gh`. [Everything about issues](docs/issues.md)
 
 ### Go To
 

@@ -33,7 +33,7 @@ The mod sources are under `packages/<feature>/mods/<name>/`. Herdr reads real co
 | `quick-actions` | A picker for saved project commands from the Quick Actions gallery mod | `docs/agents/quick-actions.md` |
 | `spotify-mini` | Local Spotify playback, Like, and private pinned playlists on macOS | `docs/agents/spotify-mini.md` |
 | `agent-usage` | The dialog, settings and sidebar widget for AI agent limits and usage. Not a clone | `docs/agents/usage.md` |
-| `pop-out` | Opens the editor, Files or Git in a movable window of its own, from a shortcut or the palette. Not a clone | `docs/agents/pop-out.md` |
+| `pop-out` | Opens the editor, Files, Git or Issues in a movable window of its own, from a shortcut or the palette. Not a clone | `docs/agents/pop-out.md` |
 | `tabs-names`, `pane-names`, `hide-names`, `side-names`, `toast-names` | Clones of Herdr's `sheet-tabs`, `sheet-pane`, `workspace-status`, `sheet-side` and `toast` (from version 0.1.21), for hide names | `docs/agents/hide-names.md` |
 
 - **Hide names** is a mode of the whole window, not one mod: `spaces-sidebar`, `mark-agents-unread`, `go-to`, `agent-usage`, `powertools-settings`, `back-and-forward` and the five clones above draw made-up names while shared `names.hidden` is set. Read `docs/agents/hide-names.md` before changing where any of them draws a name.

@@ -2,9 +2,9 @@
 // What labels say, the groups and their order, the search, and the text for an agent.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { data } from "../../../../docs/tests/issues-host.mjs";
+import { data, app, open, node } from "../../../../docs/tests/issues-host.mjs";
 
-const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel } = data;
+const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, priorityFromField, filterMilestone, NONE } = data;
 
 test("priority labels in the spellings repositories use, from 0 (most urgent) to 3", () => {
   const priorities = {
@@ -92,4 +92,89 @@ test("nothing in the mod writes to GitHub", async () => {
     const source = readFileSync(new URL(name, import.meta.url), "utf8");
     assert.doesNotMatch(source, /mutation|"-X"|"--method"|"POST"|"PATCH"|"DELETE"|issue", "(edit|create|close)/, name);
   }
+});
+
+// ---- Estados, milestones y el campo Priority ----
+
+const field = (name, field = "Priority") => ({ issueFieldValues: { nodes: [{ __typename: "IssueFieldSingleSelectValue", name, field: { name: field } }] } });
+const reads = async (nodes, { milestones = [], ...opts } = {}) => {
+  await open();
+  const queries = [];
+  app.exec = async (_cmd, args) => {
+    const query = args.find(a => a.startsWith("query="));
+    queries.push(query);
+    const closed = query.includes("states:CLOSED");
+    return { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { nameWithOwner: "me/a", labels: { nodes: [] }, milestones: { nodes: milestones },
+      issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: closed ? nodes.filter(n => n.state === "CLOSED") : nodes.filter(n => n.state !== "CLOSED") } } } }) };
+  };
+  return { queries, result: await fetchIssues("me/a", "/a", null, () => true, opts) };
+};
+
+test("the Priority field wins over labels where the repository uses it", async () => {
+  const { result } = await reads([node(1, { names: ["P0"], ...field("Medium") }), node(2, { names: ["P1"] })]);
+  const [a, b] = result.issues;
+  assert.deepEqual([a.priority, a.priorityFrom, a.priorityName], [2, "field", "Medium"]);
+  assert.deepEqual([b.priority, b.priorityFrom, b.priorityName], [null, null, null]);
+  assert.equal(result.fielded, true);
+  const plain = (await reads([node(3, { names: ["P1"] })])).result;
+  assert.deepEqual([plain.issues[0].priority, plain.issues[0].priorityFrom, plain.fielded], [1, "label", false]);
+});
+
+test("field values name levels", () => {
+  const levels = { Urgent: 0, Critical: 0, High: 1, Medium: 2, Low: 3, P2: 2, Someday: 3, Whatever: null };
+  for (const [name, level] of Object.entries(levels)) assert.equal(priorityFromField(name), level, name);
+});
+
+test("closed reads ask for CLOSED once", async () => {
+  const closedNode = node(9, { state: "CLOSED", closedAt: "2026-02-03T00:00:00Z" });
+  const closed = await reads([node(1), closedNode], { state: "closed" });
+  assert.equal(closed.queries.length, 1);
+  assert.match(closed.queries[0], /states:CLOSED/);
+  assert.deepEqual(closed.result.issues.map(i => [i.number, i.state, i.closed]), [[9, "closed", Date.parse("2026-02-03T00:00:00Z")]]);
+  const all = await reads([node(1), closedNode], { state: "all" });
+  assert.equal(all.queries.filter(q => q.includes("after:$cursor,states:OPEN")).length, 1);
+  assert.equal(all.queries.filter(q => q.includes("states:CLOSED")).length, 1);
+  assert.deepEqual(all.result.issues.map(i => i.state), ["open", "closed"]);
+});
+
+test("a host without issue fields is read without them", async () => {
+  await open();
+  const queries = [];
+  app.exec = async (_cmd, args) => {
+    const query = args.find(a => a.startsWith("query="));
+    queries.push(query);
+    if (query.includes("issueFieldValues")) return { code: 1, stdout: "", stderr: "Field 'issueFieldValues' doesn't exist on type 'Issue'" };
+    return { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { nameWithOwner: "me/a", labels: { nodes: [] },
+      issues: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [node(1)] } } } }) };
+  };
+  const result = await fetchIssues("me/a", "/a", null);
+  assert.equal(queries.length, 2);
+  assert.deepEqual([result.issues.length, result.fielded], [1, false]);
+});
+
+const ms = (number, title, dueOn = null) => ({ number, title, dueOn });
+const withMs = (number, milestone, extra = {}) => issue(number, [], { milestone, assignees: [], ...extra });
+
+test("milestone view", () => {
+  const v1 = { number: 1, title: "v1", due: Date.parse("2027-01-10") }, v2 = { number: 2, title: "v2", due: Date.parse("2027-03-01") }, backlog = { number: 3, title: "Backlog", due: null };
+  const groups = grouped("milestone", [withMs(1, v2), withMs(2, backlog), withMs(3, v1), withMs(4, null)]);
+  assert.deepEqual(groups.map(g => g.title), ["v1", "v2", "Backlog", "No milestone"]);
+  assert.deepEqual(groups.map(g => g.id), ["m1", "m2", "m3", NONE]);
+});
+
+test("assignee view", () => {
+  const groups = grouped("assignee", [withMs(1, null, { assignees: ["cy", "ana"] }), withMs(2, null, { assignees: ["bo"] }), withMs(3, null, { assignees: [] })]);
+  assert.deepEqual(groups.map(g => [g.title, g.issues.map(i => i.number)]), [["ana", [1]], ["bo", [2]], ["cy", [1]], ["Unassigned", [3]]]);
+});
+
+test("milestone filter", () => {
+  const list = [withMs(1, { number: 5, title: "v5", due: null }), withMs(2, null), withMs(3, { number: 6, title: "v6", due: null })];
+  const pick = sel => filterMilestone(list, sel).map(i => i.number);
+  assert.deepEqual([pick(null), pick(NONE), pick(5)], [[1, 2, 3], [2], [1]]);
+});
+
+test("the milestones of the repository come with the issues", async () => {
+  const { result } = await reads([node(1, { milestone: { number: 4, title: "v4", dueOn: "2027-01-10T00:00:00Z" } })], { milestones: [ms(4, "v4", "2027-01-10T00:00:00Z"), ms(5, "Later")] });
+  assert.deepEqual(result.milestones, [{ number: 4, title: "v4", due: Date.parse("2027-01-10T00:00:00Z") }, { number: 5, title: "Later", due: null }]);
+  assert.deepEqual(result.issues[0].milestone, { number: 4, title: "v4", due: Date.parse("2027-01-10T00:00:00Z") });
 });

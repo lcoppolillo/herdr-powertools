@@ -1,6 +1,6 @@
 # Issues
 
-The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Copy one for an agent without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes nothing to GitHub.
+The GitHub issues of the project you are in (open, closed or all), in the right panel: what is ready to start, what waits on what, and what each one says. Copy one for an agent without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes nothing to GitHub.
 
 ![The Issues panel grouped by what is ready to start and what waits, beside an agent at work](images/issues.webp)
 
@@ -16,8 +16,15 @@ The open GitHub issues of the project you are in, in the right panel: what is re
   | Flow | Ready to start, Waiting on sub-issues, Waiting on other issues ("blocked by" on GitHub) and Marked as blocked (a label such as `blocked`, `blocked: upstream` or `status: blocked`) |
   | Area | `area:*`, `component:*` and `scope:*` labels, also with a `/`. Listed only when an open issue has one |
   | Type | GitHub's issue type, else `type:*` and `kind/*` labels and common ones such as `bug`, `feature` and `documentation` |
+  | Milestone | One group per milestone, the soonest due date first, then those with none by title. Listed only when an issue has a milestone |
+  | Assignee | One group per person. An issue with two assignees is in both. Unassigned is last |
 
   The choice is remembered per repository. Until you make one, a repository without priority labels starts on Type, any other on Priority.
+- **Open, Closed, All.** Three buttons under the header. Closed shows the last 100 closed issues, and All the open ones and those. The choice is remembered. Closed issues are dimmed and say when they were closed.
+- **Milestone filter.** When the repository has milestones, a **Milestone** button narrows the list to one milestone, to the issues with none, or all. It also reads open milestones that no issue is in yet.
+- **Priority.** A repository that uses GitHub's own Priority field has its priority read from it (Urgent is P0, High P1, Medium P2, Low P3), and hovering the badge names the value. An issue with no value then has no priority, whatever its labels say. A repository without the field, or a GitHub host that has none, uses labels as above.
+- **Labels** show as chips in the label's own colour.
+- **In a window.** **Pop Out: Issues** in the command palette (Cmd+Alt+I on macOS, Alt+Shift+I on Windows and Linux) opens the issues of the focused terminal's project in a movable window, and the same command closes it. See [Pop Out](pop-out.md).
 - **Search** narrows every view to the issues that match all the words typed: in the title, the labels, the issue type, the assignees or the start of the number. `#12` is that issue, or the ones whose number starts with 12 when there is no open issue 12 in the list. `@name` is an assignee. Escape or × clears it.
 - **Order in a group:** priority, then issues labelled `release`, bugs, those that hold up the most others, and the last changed.
 - **What waits on what:** `waits #12` must be done first, `→ #12` waits on this one, and `parent #12` and `sub 1/3` are GitHub's sub-issues. Click a number to go to that issue in the list. One that is not in it opens on GitHub, and so does one of another repository, shown as `waits owner/name#12`.
@@ -36,6 +43,7 @@ With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), 
 | Right, Left | Unfold, fold. Left on a folded issue goes to its group |
 | `/` | Search. Enter there goes to the first result |
 | `G` | Group by |
+| `M` | Milestone filter, when the repository has milestones. Up and Down move, Enter chooses |
 | `C` | Copy for agent, and back to the pane to paste it |
 | `O` | Open on GitHub |
 | `R` | Refresh |
@@ -47,7 +55,7 @@ While it is on screen and Herdr is the active app: every five minutes, when you 
 
 After changing a project's remote, refresh once from any folder in the checkout. This updates all its folders on that machine. Until then the panel keeps reading the old repository.
 
-Up to 500 open issues are read, the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500.
+Up to 500 open issues are read (and for Closed, the last 100), the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500.
 
 To do without it, turn **Issues** off in [Power Tools Settings → Features](powertools-settings.md).
 

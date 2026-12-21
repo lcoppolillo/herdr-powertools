@@ -1,8 +1,8 @@
-// Pop Out: opens the editor, Files or Git in a window of its own, bigger than the side panel and
+// Pop Out: opens the editor, Files, Git or Issues in a window of its own, bigger than the side panel and
 // movable. One mod, three roles, told apart by props:
 //
 //   { keys: true }   the layout's 0 px block: takes the shortcuts and the palette's commands
-//                    (toggle, editor, files, git) through nextCommand().
+//                    (toggle, editor, files, git, issues) through nextCommand().
 //   { bar: <key> }   the window's title bar: its title and a close button. Presses elsewhere on it
 //                    drag the window (Herdr's rule for windows); Esc doesn't close a window.
 //   (opened alone)   `mod.open pop-out`: does what `toggle` does once, then closes itself.
@@ -47,7 +47,7 @@ function front() {
   if (pick?.kind) return toggle(pick.kind);
   notify({
     title: "Nothing to pop out",
-    body: pick?.unsupported ? `${pick.unsupported} can't open in a window yet.` : "Focus an editor or open Files or Git in the side panel.",
+    body: pick?.unsupported ? `${pick.unsupported} can't open in a window yet.` : "Focus an editor or open Files, Git or Issues in the side panel.",
     level: "info", timeout: 4000,
   });
 }

@@ -54,3 +54,18 @@ test("a window is a bar over the panel's mod, and Git's copy is pinned to the fo
   assert.equal(editor.layout.children[0].content.props.title, "Editor · README.md");
   assert.deepEqual(T.windowSpec("files").layout.children[1].content, { mod: "file-explorer" });
 });
+
+test("Issues pops out pinned to the folder", () => {
+  const spec = T.windowSpec("issues", { folder: { cwd: "/r", on: "vps" } });
+  assert.equal(spec.key, "pop-out:issues");
+  const [bar, body] = spec.layout.children;
+  assert.deepEqual(bar.content, { mod: "pop-out", props: { bar: "pop-out:issues", title: "Issues" } });
+  assert.deepEqual(body.content, { mod: "issues", props: { root: "/r", on: "vps" } });
+});
+
+test("the panel on Issues picks the issues kind", () => {
+  const withIssues = { id: "root", children: [{ id: "panel", children: [{ id: "panel-body", type: "stack", active: "issues", children: [
+    { id: "issues", content: { mod: "issues" } },
+  ] }] }] };
+  assert.deepEqual(T.choose({ tab: "a", pane: null }, [], withIssues), { kind: "issues" });
+});

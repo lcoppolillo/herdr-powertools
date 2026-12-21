@@ -27,7 +27,8 @@
     "alt-w": "pop-out.toggle",
     "alt-shift-e": "pop-out.editor",
     "alt-shift-x": "pop-out.files",
-    "alt-shift-g": "pop-out.git"
+    "alt-shift-g": "pop-out.git",
+    "alt-shift-i": "pop-out.issues"
   },
   "mod:file-editor": {
     "ctrl-s": "file-editor.save",

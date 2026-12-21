@@ -15,14 +15,21 @@ const PAGES = 5;
 // As many of each as GitHub lets an issue have (10 assignees, 100 labels, 50 issues a relation), so
 // that nothing goes missing unsaid: a blocker left out would make a blocked issue look ready.
 // A related issue can be another repository's, so each says which one it is in.
-const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+// `states` is one of STATES below, never text from outside; `fields` asks for the organization's issue
+// fields (the native Priority), which a host that predates them refuses (see fetchIssues).
+const STATES = { open: "OPEN", closed: "CLOSED" };
+const FIELDS = "issueFieldValues(first:20){nodes{__typename ... on IssueFieldSingleSelectValue{name field{... on IssueFieldSingleSelect{name}}}}}";
+
+const query = (states, fields) => `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
 nameWithOwner
 labels(first:100){nodes{name}}
-issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
+milestones(first:50,states:OPEN,orderBy:{field:DUE_DATE,direction:ASC}){nodes{number title dueOn}}
+issues(first:100,after:$cursor,states:${states},orderBy:{field:UPDATED_AT,direction:DESC}){
 totalCount pageInfo{hasNextPage endCursor}
-nodes{number title url body createdAt updatedAt
+nodes{number title url body createdAt updatedAt state closedAt
+milestone{number title dueOn}
 issueType{name}
-comments{totalCount}
+${fields ? FIELDS + "\n" : ""}comments{totalCount}
 assignees(first:10){nodes{login}}
 labels(first:100){nodes{name color}}
 blockedBy(first:50){nodes{number state title url repository{nameWithOwner}}}
@@ -45,32 +52,52 @@ export function isDenied(error) {
   return !/rate limit/i.test(error) && /could not resolve to a repository|bad credentials|http 40[13]\b|gh auth login|saml enforcement|not accessible by/i.test(error);
 }
 
-// The open issues (the last changed, at most 500), how many there are in all (`total`), and whether
-// the repository has priority labels (`ranked`): among its first 100, also the ones no open issue
-// carries, or on an open issue. `go()` is asked before each page after the first: once it says no,
-// nothing more is run and the answer is null.
-export async function fetchIssues(repo, root, on, go = () => true) {
+// The issues of one state (the last changed; open ones at most 500, closed ones one page of 100), how
+// many there are in all (`total`), whether the repository has priority labels (`ranked`): among its first
+// 100, also the ones no open issue carries, or on an open issue, the open milestones (`milestones`) and
+// whether the repository uses a native Priority field (`fielded`). `state` is open, closed, or all
+// (the open ones, then the closed page). `go()` is asked before each page after the first: once it
+// says no, nothing more is run and the answer is null.
+export async function fetchIssues(repo, root, on, go = () => true, { state = "open" } = {}) {
   const [name, owner, host = HOST] = repo.split("/").reverse();
   const all = [];
-  let cursor = null, ranked = false, total = 0;
-  for (let page = 0; page < PAGES; page++) {
-    if (page && !go()) return null;
-    // `-f`, never `-F`, which sends a repository called `2048` as a number and is refused.
-    // The host is always named: without it `gh api` asks its default one, whatever the checkout's is.
-    const args = ["api", "graphql", "--hostname", host, "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
-    if (cursor) args.push("-f", `cursor=${cursor}`);
-    const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
-    const { issues, labels, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
-    if (!issues) throw new Error("GitHub returned no issues");
-    all.push(...issues.nodes.map(n => normalize(n, nameWithOwner)));
-    total = issues.totalCount;
-    ranked ||= Boolean(labels?.nodes.some(l => isPriority(l.name)));
-    if (!issues.pageInfo.hasNextPage) break;
-    cursor = issues.pageInfo.endCursor;
+  let ranked = false, total = 0, milestones = [], fields = true, first = true;
+  for (const states of state === "all" ? ["open", "closed"] : [state]) {
+    let cursor = null, count = 0;
+    for (let page = 0; page < (states === "open" ? PAGES : 1); page++) {
+      if (!first && !go()) return null;
+      first = false;
+      // `-f`, never `-F`, which sends a repository called `2048` as a number and is refused.
+      // The host is always named: without it `gh api` asks its default one, whatever the checkout's is.
+      const run = () => {
+        const args = ["api", "graphql", "--hostname", host, "-f", `query=${query(STATES[states], fields)}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
+        if (cursor) args.push("-f", `cursor=${cursor}`);
+        return exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
+      };
+      let r = await run();
+      // A host that predates issue fields (an old GitHub Enterprise Server) refuses the block with a
+      // schema error: read the same page without it, and go on without it, rather than lose the list.
+      if (r.code !== 0 && fields && /issueFieldValues/.test(r.stderr + r.stdout)) { fields = false; r = await run(); }
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+      const { issues, labels, nameWithOwner, milestones: ms } = JSON.parse(r.stdout)?.data?.repository ?? {};
+      if (!issues) throw new Error("GitHub returned no issues");
+      all.push(...issues.nodes.map(n => normalize(n, nameWithOwner)));
+      count = issues.totalCount;
+      ranked ||= Boolean(labels?.nodes.some(l => isPriority(l.name)));
+      if (!milestones.length && ms?.nodes.length) milestones = ms.nodes.map(m => ({ number: m.number, title: m.title, due: dueOf(m.dueOn) }));
+      if (!issues.pageInfo.hasNextPage) break;
+      cursor = issues.pageInfo.endCursor;
+    }
+    total += count;
   }
-  return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null) };
+  // A repository that uses the field takes its priority from it alone: an issue with no value has none,
+  // whatever its labels say, so the two sources never mix within one list.
+  const fielded = all.some(i => i.priorityFrom === "field");
+  if (fielded) for (const i of all) if (i.priorityFrom !== "field") Object.assign(i, { priority: null, priorityFrom: null });
+  return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null), milestones, fielded };
 }
+
+const dueOf = date => date ? Date.parse(date) : null;
 
 // ---- What labels say, by common conventions ----
 
@@ -138,6 +165,10 @@ export function classify(names, issueType = null) {
   };
 }
 
+// The level a Priority field value names (`High`, `P2`, `Urgent`), 0 to 3, or null when it is a word
+// no level goes by.
+export const priorityFromField = name => name ? priorityWord(name.toLowerCase()) : null;
+
 export const isPriority = name => priorityOf(name) !== null;
 
 // `own` is the repository the issues are in, as GitHub names it now (it may have been renamed).
@@ -146,6 +177,10 @@ function normalize(n, own) {
   const labels = n.labels.nodes.map(l => ({ name: l.name, color: `#${l.color}` }));
   const names = labels.map(l => l.name);
   const issueType = n.issueType?.name ?? null;
+  const set = n.issueFieldValues?.nodes.find(v => v.name && v.field?.name?.toLowerCase() === "priority");
+  const classified = classify(names, issueType);
+  const fromField = set ? { priority: priorityFromField(set.name), priorityFrom: "field", priorityName: set.name }
+    : { priorityFrom: classified.priority === null ? null : "label", priorityName: null };
   return {
     number: n.number,
     title: n.title,
@@ -158,7 +193,11 @@ function normalize(n, own) {
     labels,
     names,
     issueType,
-    ...classify(names, issueType),
+    ...classified,
+    ...fromField,
+    state: n.state === "CLOSED" ? "closed" : "open",
+    closed: n.closedAt ? Date.parse(n.closedAt) : null,
+    milestone: n.milestone ? { number: n.milestone.number, title: n.milestone.title, due: dueOf(n.milestone.dueOn) } : null,
     blockedBy: open(n.blockedBy),
     blockedByDone: n.blockedBy.nodes.filter(d => d.state !== "OPEN").length,
     blocking: open(n.blocking),
@@ -194,7 +233,7 @@ export function search(issues, text) {
   const exact = new Set(words.filter(w => issues.some(i => w === `#${i.number}`)));
   return issues.filter(i => {
     const number = String(i.number), people = i.assignees.map(a => a.toLowerCase());
-    const texts = [i.title, ...i.names, i.issueType ?? ""].map(x => x.toLowerCase()).concat(people);
+    const texts = [i.title, ...i.names, i.issueType ?? "", i.milestone?.title ?? ""].map(x => x.toLowerCase()).concat(people);
     return words.every(w => /^#\d+$/.test(w) ? (exact.has(w) ? w === `#${number}` : number.startsWith(w.slice(1)))
       : /^@./.test(w) ? people.some(a => a.includes(w.slice(1)))
       : number.startsWith(w) || texts.some(x => x.includes(w)));
@@ -206,6 +245,8 @@ export const VIEWS = [
   { id: "flow", label: "Flow" },
   { id: "area", label: "Area" },
   { id: "type", label: "Type" },
+  { id: "milestone", label: "Milestone" },
+  { id: "assignee", label: "Assignee" },
 ];
 
 // The group of what has no priority, area or type. Labels make lowercase ids, so none can make this one.
@@ -231,6 +272,21 @@ export function grouped(view, issues) {
     return by(["P0", "P1", "P2", "P3"], i => i.priority === null ? [] : [`P${i.priority}`],
       k => ({ P0: "P0 · Urgent", P1: "P1 · High", P2: "P2 · Medium", P3: "P3 · Low" })[k], "No priority");
   }
+  if (view === "milestone") {
+    const found = new Map();
+    for (const i of issues) if (i.milestone) found.set(`m${i.milestone.number}`, i.milestone);
+    // Those with a due date first, the soonest first, then the others by title.
+    const keys = [...found.keys()].sort((a, b) => {
+      const x = found.get(a), y = found.get(b);
+      return (x.due === null) - (y.due === null) || (x.due ?? 0) - (y.due ?? 0) || x.title.localeCompare(y.title);
+    });
+    return by(keys, i => i.milestone ? [`m${i.milestone.number}`] : [], k => found.get(k).title, "No milestone");
+  }
+  if (view === "assignee") {
+    const titles = new Map();
+    for (const i of issues) for (const x of i.assignees) if (!titles.has(x.toLowerCase())) titles.set(x.toLowerCase(), x);
+    return by([...titles.keys()].sort((a, b) => a.localeCompare(b)), i => [...new Set(i.assignees.map(x => x.toLowerCase()))], k => titles.get(k), "Unassigned");
+  }
   if (view === "area" || view === "type") {
     // Grouped case-blind (an issue type "Bug" and a label "bug" are one group), titled as first seen.
     const field = view === "area" ? "areas" : "types";
@@ -253,6 +309,10 @@ export function grouped(view, issues) {
     { id: "marked", title: "Marked as blocked", issues: sorted(marked) },
   ].filter(g => g.issues.length);
 }
+
+// The issues of one milestone: `sel` is null for all of them, NONE for those with none, or a milestone number.
+export const filterMilestone = (issues, sel) => sel === null ? issues
+  : issues.filter(i => sel === NONE ? !i.milestone : i.milestone?.number === sel);
 
 // By an open issue, or by a label.
 export const isBlocked = i => i.blockedBy.length > 0 || i.names.some(isBlockedLabel);

@@ -2,21 +2,28 @@
 
 Notes for agents on the mod in `packages/issues/mods/issues/`. The index and what holds for every mod are in `AGENTS.md`.
 
-The open GitHub issues of the focused repository, in the right panel. It is not a clone. It only reads (`data.test.mjs` checks the sources for a write).
+The GitHub issues of the focused repository (open, closed or all), in the right panel or pinned to a folder in a pop-out window. They can be grouped by priority, flow, area, type, milestone or assignee, and filtered by milestone. It is not a clone. It only reads (`data.test.mjs` checks the sources for a write).
 
 ## What is where
 
-- `main.js`: the panel. `location()` is the focused terminal's folder and machine, kept while a mod pane has the focus; `shown()` says whether it may work at all; `due()` decides what to read, on a 20 s timer and from `render()` when the panel comes back or the folder changed; `refresh()` finds the repository and reads it; `checkRefs()` sees branches move. `rows()` is what the list shows, `at()` the row the keyboard is on, `listKey()` its keys, `framed()` the element that holds the keyboard.
-- `data.js`: the two `gh` calls (`repoOf()`, `fetchIssues()`, one GraphQL query per 100 issues, at most 5), what labels say (`priorityOf()`, `typeOf()`, `areaOf()`, `isBlockedLabel()`), the groups and their order (`grouped()`, `sorted()`), `search()` and `forAgent()`. It touches nothing of the app but `exec`.
+- `main.js`: the panel. `location()` is the focused terminal's folder and machine, kept while a mod pane has the focus; `shown()` says whether it may work at all; `due()` decides what to read, on a 20 s timer and from `render()` when the panel comes back or the folder changed; `refresh()` finds the repository and reads it; `checkRefs()` sees branches move. `setState()` switches open, closed or all and `setMilestone()` sets the milestone filter (`listed()` is the issues it leaves, `milestoneFilter()` its popover, `stateRow()` the three segments); `where()` is the pinned folder, else `location()`. `rows()` is what the list shows, `at()` the row the keyboard is on, `listKey()` its keys (`g` opens Group by and `m` the Milestone menu, each with its own focus handle, ↑/↓ and Enter, and the keyboard goes back to the list when it closes), `framed()` the element that holds the keyboard.
+- `data.js`: the two `gh` calls (`repoOf()`, `fetchIssues()`, one GraphQL query per 100 issues, at most 5 for open ones and one page for closed ones; `state` is `open`, `closed` or `all`), what labels say (`priorityOf()`, `typeOf()`, `areaOf()`, `isBlockedLabel()`), the Priority field (`priorityFromField()`), the groups and their order (`grouped()`, `sorted()`, with the `milestone` and `assignee` views), `filterMilestone()`, `search()` and `forAgent()`. It touches nothing of the app but `exec`.
 - `issues.svg`: the panel's icon, on its tab bar button.
-- State, in the mod's `localStorage`: `views` (repository → chosen view), `places` (folder and machine → git root and repository, the last 60), `cache` (machine and repository, `source()` → its issues, the last 6) and `collapsed` (folded groups).
+- State, in the mod's `localStorage`: `state` (open, closed or all, one for the panel), `views` (repository → chosen view), `places` (folder and machine → git root and repository, the last 60), `cache` (machine, repository and state, `source()` → its issues and open milestones, the last 6) and `collapsed` (folded groups).
 - The switch: `issues` in shared `powertools.features`, on unless it is `false`. `hide-names` shows and hides the layout's `issues` block by it (`feature-blocks.js`).
 - The button: `tabs-names/panels.js` draws **Issues** after Git while the block is shown, and restores the panel per space (see [Hide names](hide-names.md)). It gives the panel no keyboard, as Files and Git.
+- The window: `pop-out` opens this mod with props `{ root, on }` (`pop-out.issues`, see [Pop Out](pop-out.md)). A copy with `root` shows that folder, whatever has the focus.
 - Keys: none in `keys.json`. `pane.go` reaches the panel (`"focusable": true`), and the rest is `on_key_down`.
 
 ## Behavior to preserve
 
 - **Nothing runs out of sight.** No `git` or `gh` by itself while the panel or Herdr's window is hidden or another app is in front, not even for a new folder, and none at all with the feature off. `wasShown` is how a draw tells that the panel came back. A branch that moved is noted when the read for it begins (`checkRefs()`): with the panel hidden or on another project before that, the move is found again on coming back. A read that fails is not tried again for it, but with the next timed one. Each checkout has its own note (`refs`). A read that has begun asks again before each program and each page (`go()` in `refresh()`), and one given up is `owed` for when the panel shows. An explicit refresh (↻, `R`, **Issues: Refresh**) starts and is finished out of sight too, but not with the feature off.
+- **A repository that uses the native Priority field takes its priority from it alone, across the whole read.** An issue with no value has none, whatever its labels say (`fielded` in `fetchIssues()`). A repository without the field reads labels as before (`priorityFrom`).
+- **The state in the query is one of a fixed enum** (`STATES` in `data.js`), never text from outside.
+- **A host that refuses `issueFieldValues`** (a schema error) is read again once without it, and the rest of the read goes without. The list is not lost.
+- **`drop()` clears all three states** of the repository on that machine, not only the one that was read, so a refused login leaves nothing of it.
+- **A pinned copy counts as shown while its window is open** (it has no layout block), as in git-panel. It reads `props()` only in `init`, and is never bare.
+- **A switch of state reads only while shown**, and only when its kept list is missing or older than `FRESH`. The kept list of that state shows at once.
 - **The frame holds the keyboard, not the row.** Herdr counts Enter and Space on the element that holds the keyboard as a click on it: with the handle on the row, the key unfolded an issue and the click folded it again. `panel.test.mjs` fails if what tracks the handle ever takes clicks.
 - The frame's border is a `focus()` style, which the app draws. Drawn from `is_focused()`, it stayed after the keyboard had left: the panel is not drawn again then.
 - `rows()` gives one entry for each child of the list, since `scroll_to_item()` takes a child's index. Keep them one to one.
@@ -42,4 +49,5 @@ The open GitHub issues of the focused repository, in the right panel. It is not 
 
 - `node --test packages/issues/mods/issues/*.test.mjs`. The stand-ins for Herdr are in `docs/tests/issues-host.mjs`.
 - In the screenshot sandbox, `./shoot.sh issues`. `gh` is a stub there, with issues of its own (`build.sh`).
+- Not tried by hand yet: the states, the milestone filter, the Milestone and Assignee views, the Priority field, the chips and the window. They were tried only under node tests so far. Hand testing in Herdr is pending.
 - Tried in the sandbox on macOS with Herdr 0.1.21: the Flow view, the switch turned off with the panel open (it goes back to Files, and no `gh` runs on going to another project) and on again. In the standalone version this mod comes from: every view, search, an unfolded issue, the panel at 280 px and `pane.go` in the sandbox, and clicks, typing and the keys by hand on macOS. Not tried on Windows or Linux. Another GitHub host is tried only in `panel.test.mjs`.

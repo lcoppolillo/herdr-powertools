@@ -497,3 +497,130 @@ test("the keyboard goes to the search field and the menu, and comes back", async
   for (const key of ["down", "up", "enter", "c", "o", "left", "end"]) press(key);
   panel.toList(cx);
 });
+
+// ---- States, the milestone filter and a window pinned to a folder ----
+
+const shut = new Date(Date.now() - 3 * 86400000).toISOString();
+const gone = number => node(number, { state: "CLOSED", closedAt: shut });
+const says = async p => { app.texts = []; await p.draw(); const t = app.texts; app.texts = null; return t; };
+const asked = state => app.calls.filter(a => a[1] === "graphql" && a.some(x => x.includes(`states:${state}`))).length;
+
+test("pinned by props.root, it reads with the layout block hidden, and not with the window hidden", async () => {
+  const props = { root: "/a", on: null }, hidden = tree({ hidden: true });
+  const p = await open({ props, layout: hidden, folder: "/elsewhere", issues: [node(1)] });
+  assert.ok(p.ran().includes("gh api"), "read though the block is hidden");
+  assert.deepEqual([p.panel.repo, p.panel.issues.map(i => i.number)], ["me/a", [1]], "the pinned folder, not the focused one");
+  const q = await open({ props, layout: hidden, visible: false });
+  await q.draw(); await q.tick();
+  assert.deepEqual(q.ran(), [], "window hidden: nothing runs");
+  app.visible = true;
+  await q.draw();
+  assert.equal(reads(q.ran()), 1, "then it reads");
+});
+
+test("switching to Closed reads CLOSED and keeps the open issues apart", async () => {
+  const p = await open({ issues: [node(1)], closed: [gone(9)] });
+  p.ran();
+  p.panel.setState("closed", p.cx); await settle();
+  assert.equal(asked("CLOSED"), 1);
+  assert.deepEqual(p.panel.issues.map(i => [i.number, i.state]), [[9, "closed"]]);
+  assert.equal(stored.getItem("state"), '"closed"');
+  p.ran();
+  p.panel.setState("open", p.cx); await settle();
+  assert.deepEqual([p.ran(), p.panel.issues.map(i => i.number)], [[], [1]], "the kept open issues, no read while recent");
+  p.panel.setState("all", p.cx); await settle();
+  assert.deepEqual(p.panel.issues.map(i => i.number), [1, 9]);
+  assert.deepEqual((await says(p)).filter(t => /^\d+ (open|closed)/.test(t)), ["1 open · 1 closed · 1 no priority"]);
+});
+
+test("a state not shown isn't read, and an old one is read again on coming back", async () => {
+  const p = await open({ issues: [node(1)], closed: [gone(9)] });
+  app.layout = tree({ hidden: true });
+  p.ran();
+  p.panel.setState("closed", p.cx); await settle();
+  assert.deepEqual([p.ran(), p.panel.issues], [[], []], "out of sight nothing runs");
+  app.layout = tree();
+  await p.tick();
+  assert.deepEqual(p.panel.issues.map(i => i.number), [9], "read once it shows");
+  p.panel.setState("open", p.cx); p.panel.kept("me/a", null, "closed").fetched = 0; p.panel.fetched = 0;
+  p.ran();
+  p.panel.setState("closed", p.cx); await settle();
+  assert.equal(reads(p.ran()), 1, "an old closed list is read again");
+});
+
+test("a denied repository drops every state's kept issues", async () => {
+  const p = await open({ issues: [node(1)], closed: [gone(9)] });
+  p.panel.setState("closed", p.cx); await settle();
+  p.panel.setState("all", p.cx); await settle();
+  for (const state of ["open", "closed", "all"]) assert.ok(p.panel.kept("me/a", null, state), state);
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  for (const state of ["open", "closed", "all"]) assert.equal(p.panel.kept("me/a", null, state), undefined, state);
+  assert.deepEqual([p.panel.issues, stored.getItem("cache").includes("me/a")], [[], false]);
+});
+
+test("a closed issue says when it closed", async () => {
+  const p = await open({ kept: { state: "closed" }, closed: [gone(9)] });
+  assert.equal(p.panel.state, "closed");
+  const texts = await says(p);
+  assert.ok(texts.some(t => t.startsWith("closed 3d ago")), texts.join("|"));
+  assert.ok(texts.includes("1 closed"));
+  app.closed = []; p.panel.fetched = 0;
+  p.panel.refresh(p.cx, true); await settle();
+  assert.ok((await says(p)).includes("No closed issues"));
+});
+
+test("the milestone filter narrows the list and the summary", async () => {
+  const v1 = { number: 1, title: "v1", dueOn: null };
+  const p = await open({ issues: [node(1, { milestone: v1 }), node(2), node(3, { milestone: v1 })], milestones: [v1] });
+  const listed = () => p.panel.rows().filter(r => r.i).map(r => r.i.number).sort();
+  const summary = async () => (await says(p)).find(t => /^\d+ open/.test(t));
+  assert.deepEqual([listed(), await summary()], [[1, 2, 3], "3 open · 3 no priority"]);
+  p.panel.setMilestone(1, p.cx);
+  assert.deepEqual([listed(), await summary()], [[1, 3], "2 open · 2 no priority"]);
+  p.panel.setMilestone(NONE, p.cx);
+  assert.deepEqual([listed(), await summary()], [[2], "1 open · 1 no priority"]);
+  p.panel.setMilestone(null, p.cx);
+  assert.deepEqual(listed(), [1, 2, 3]);
+  p.panel.setMilestone(1, p.cx);
+  Object.assign(app, { folder: "/b" }); await p.draw();
+  assert.equal(p.panel.milestone, null, "another repository starts unfiltered");
+});
+
+test("the kept issues of all three states of a big repository fit the store", async () => {
+  const big = number => node(number, { body: "x".repeat(4000), ...(number > 1000 ? { state: "CLOSED", closedAt: shut } : {}) });
+  const p = await open({ issues: Array.from({ length: 100 }, (_, k) => big(k + 1)), closed: Array.from({ length: 100 }, (_, k) => big(k + 1001)) });
+  for (const state of ["closed", "all"]) { p.panel.setState(state, p.cx); await settle(); }
+  const size = new TextEncoder().encode(stored.getItem("cache")).length;
+  assert.ok(size <= 900 << 10, `${size} bytes`);
+  assert.ok(p.panel.kept("me/a", null, "all"), "the newest is kept");
+});
+
+test("the Milestone menu from the keyboard: m opens it, arrows go around, Enter chooses, focus comes back", async () => {
+  const v1 = { number: 1, title: "v1", dueOn: null }, v2 = { number: 2, title: "v2", dueOn: null };
+  const p = await open({ issues: [node(1, { milestone: v1 }), node(2)], milestones: [v1, v2] });
+  const { panel, cx } = p;
+  await p.draw();
+  const press = key => panel.listKey({ key }, cx);
+  panel.handle.focus();
+  press("m"); app.later();
+  assert.equal(app.focus, panel.msFocus);
+  assert.equal(panel.msMenu.at, "all", "starts on the current selection");
+  assert.ok(panel.milestoneKey("down", cx));
+  assert.ok(panel.milestoneKey("enter", cx)); app.later();
+  assert.deepEqual([panel.milestone, panel.msMenu, app.focus], [1, null, panel.handle]);
+  press("ㅡ"); assert.equal(panel.msMenu.at, "1", "opens on the chosen milestone, also on a Korean keyboard");
+  panel.milestoneKey("up", cx); panel.milestoneKey("up", cx);
+  assert.equal(panel.msMenu.at, "none", "up from the first wraps to No milestone");
+  panel.milestoneKey("enter", cx);
+  assert.equal(panel.milestone, NONE);
+});
+
+test("m opens nothing in a repository without milestones", async () => {
+  const p = await open({ issues: [node(1), node(2)] });
+  await p.draw();
+  p.panel.handle.focus();
+  p.panel.listKey({ key: "m" }, p.cx);
+  assert.equal(p.panel.msMenu, null);
+});

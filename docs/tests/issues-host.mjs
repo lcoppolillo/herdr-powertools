@@ -35,7 +35,7 @@ export const run = (...args) => { a.commands.push(args); }, openOverlay = spec =
 export const spaces = () => [{ active: true, folder: a.folder, machine: a.machine, tabs: [{ id: "t1" }] }], panes = () => a.panes, focused = () => a.pane;
 export const exec = (...args) => a.exec(...args);
 export const shared = name => a.shared[name], layoutOptions = () => ({});
-export const theme = () => new Proxy({}, { get: () => "#000000" }), props = () => null;
+export const theme = () => new Proxy({}, { get: () => "#000000" }), props = () => a.props ?? null;
 export const window = () => ({ visible: a.visible, active: a.active, platform: "macos" }), layout = () => a.layout;
 export const nextCommand = () => new Promise(() => {}), checking = () => false;
 `);
@@ -74,11 +74,12 @@ export async function open({ kept = {}, ...state } = {}) {
   stored.data.clear();
   for (const [k, v] of Object.entries(kept)) stored.setItem(k, JSON.stringify(v));
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
-    commands: [], calls: [], texts: null, total: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null }, state);
+    commands: [], calls: [], texts: null, total: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
+    const closed = args.some(a => a.includes("states:CLOSED")), list = closed ? app.closed : app.issues;
     const out = args[0] === "rev-parse" ? app.roots[cwd] ?? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `https://${app.host}/${app.repos[cwd] ?? `me${cwd}`}`
-      : JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), labels: { nodes: app.labels.map(name => ({ name })) }, issues: { totalCount: app.total ?? app.issues.length, pageInfo: { hasNextPage: app.more, endCursor: "next" }, nodes: app.issues } } } });
+      : JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), labels: { nodes: app.labels.map(name => ({ name })) }, milestones: { nodes: app.milestones }, issues: { totalCount: app.total ?? list.length, pageInfo: { hasNextPage: app.more && !closed, endCursor: "next" }, nodes: list } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
   const cx = { notify() {}, open_url(url) { app.urls.push(url); }, write_to_clipboard(text) { app.copied = text; }, stop_propagation() {},
