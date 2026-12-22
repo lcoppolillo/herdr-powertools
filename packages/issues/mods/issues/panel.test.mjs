@@ -2,7 +2,7 @@
 // When the panel reads, what it remembers, and its keys. The stand-ins are in docs/tests/issues-host.mjs.
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { app, data, node, open, pull, related, rollup, settle, stored, tree, writes } from "../../../../docs/tests/issues-host.mjs";
+import { app, comment, conversation, data, node, open, pull, related, review, rollup, settle, stored, tree, writes } from "../../../../docs/tests/issues-host.mjs";
 
 const { NONE } = data;
 const reads = ran => ran.filter(r => r === "gh api").length;
@@ -1400,4 +1400,109 @@ test("while a search loads, the previous results stay on screen", async () => {
   assert.deepEqual([p.panel.found.loading, p.panel.found.items.map(i => i.number)], [true, [9]]);
   assert.deepEqual(p.panel.rows().map(r => r.i?.number ?? r.g.title), ["GitHub", 9]);
   held[0].release(); await settle();
+});
+
+// ---- The conversation of an unfolded card ----
+
+const talkReads = () => app.calls.splice(0).filter(a => a.some(x => x.includes("issueOrPullRequest("))).length;
+const shownTalk = (p, number) => p.panel.talkFor(p.panel.shownItems().find(i => i.number === number));
+
+test("unfolding a card reads its conversation once; folding and unfolding it again reads nothing", async () => {
+  const p = await open({ issues: [node(3)], talks: { 3: conversation({ comments: [comment(1, { body: "hello" })] }) } });
+  talkReads();
+  p.panel.expand(3, p.cx); await settle();
+  assert.equal(talkReads(), 1);
+  assert.deepEqual(shownTalk(p, 3).read.entries.map(e => e.body), ["hello"]);
+  app.texts = []; await p.draw();
+  assert.ok(app.texts.includes("Conversation · 1"), app.texts.join("|"));
+  p.panel.expand(3, p.cx); p.panel.expand(3, p.cx); await settle();
+  assert.equal(talkReads(), 0);
+  assert.ok(!stored.getItem("cache").includes("hello"), "the conversation is never kept on disk");
+});
+
+test("a list read that moves an unfolded card's time reads its conversation again, and a folded one's not", async () => {
+  const p = await open({ issues: [node(1), node(3)] });
+  p.panel.expand(1, p.cx); p.panel.expand(3, p.cx); await settle();
+  p.panel.expand(1, p.cx); await settle();
+  talkReads();
+  app.issues = [node(1, { updatedAt: "2026-03-01" }), node(3, { updatedAt: "2026-03-01" })];
+  p.panel.fetched = 0; await p.tick();
+  assert.equal(talkReads(), 1);
+  assert.equal(shownTalk(p, 3).updated, Date.parse("2026-03-01"));
+});
+
+test("out of sight, unfolding a card reads nothing; once shown it reads", async () => {
+  for (const away of [{ visible: false }, { active: false }]) {
+    const p = await open({ issues: [node(3)] });
+    talkReads();
+    Object.assign(app, away);
+    await p.draw();
+    p.panel.expand(3, p.cx); await settle();
+    assert.equal(talkReads(), 0, JSON.stringify(away));
+    Object.assign(app, { visible: true, active: true });
+    await p.draw(); await settle();
+    assert.equal(talkReads(), 1, JSON.stringify(away));
+  }
+});
+
+test("a failed conversation read stays in its card, with Retry, and leaves the list and its error alone", async () => {
+  for (const error of ["HTTP 502: Bad gateway", "gh: Resource not accessible by integration (HTTP 403)"]) {
+    const p = await open({ issues: [node(3)], talkFails: error });
+    p.panel.expand(3, p.cx); await settle();
+    assert.equal(shownTalk(p, 3).error, error);
+    assert.deepEqual([p.panel.error, p.panel.issues.length, Boolean(p.panel.kept("me/a", null))], [null, 1, true]);
+    app.texts = []; await p.draw();
+    assert.ok(app.texts.includes("Retry"));
+    app.talkFails = null; talkReads();
+    p.panel.expand(3, p.cx); p.panel.expand(3, p.cx); await settle();
+    assert.equal(talkReads(), 1, "unfolding again tries again");
+    assert.equal(shownTalk(p, 3).error, undefined);
+  }
+});
+
+test("a conversation read that ↻ overtook is dropped", async () => {
+  const p = await open({ issues: [node(3)], talks: { 3: conversation({ comments: [comment(1, { body: "old" })] }) } });
+  const run = app.exec;
+  let release;
+  app.exec = async (cmd, args, o) => {
+    if (!release && args.some(a => a.includes("issueOrPullRequest("))) { const answer = run(cmd, args, o); await new Promise(r => { release = r; }); return answer; }
+    return run(cmd, args, o);
+  };
+  p.panel.expand(3, p.cx); await settle();
+  app.talks = { 3: conversation({ comments: [comment(1, { body: "new" })] }) };
+  p.panel.refresh(p.cx, true); await settle();
+  release(); await settle();
+  assert.deepEqual(shownTalk(p, 3).read.entries.map(e => e.body), ["new"]);
+});
+
+test("a conversation read on one machine is never shown for the same number on another", async () => {
+  const p = await open({ issues: [node(3)], talks: { 3: conversation({ comments: [comment(1, { body: "here" })] }) } });
+  p.panel.expand(3, p.cx); await settle();
+  Object.assign(app, { machine: "vps", talkFails: "offline" });
+  await p.draw(); await settle();
+  assert.equal(p.panel.on, "vps");
+  assert.equal(shownTalk(p, 3)?.read, undefined);
+  p.panel.expand(3, p.cx); await settle();
+  const talk = shownTalk(p, 3);
+  assert.deepEqual([talk?.read, talk?.error], [undefined, "offline"]);
+});
+
+test("an issue and a pull request with the same number keep their own conversations", async () => {
+  const p = await open({ issues: [node(3)], pulls: [pull(3)] });
+  p.panel.expand(3, p.cx); await settle();
+  talkReads();
+  p.panel.setTab("pulls", p.cx); await settle();
+  p.panel.expand(3, p.cx); await settle();
+  assert.equal(talkReads(), 1, "the pull request's is read, not taken from the issue's");
+});
+
+test("Copy for agent adds the conversation of an unfolded card, and says when it isn't read", async () => {
+  const p = await open({ pulls: [pull(5)], talks: { 5: conversation({ comments: [comment(1, { body: "looks fine" })], reviews: [review(2, "APPROVED")] }) } });
+  p.panel.setTab("pulls", p.cx); await settle();
+  p.panel.copyForAgent(p.panel.pulls[0], p.cx);
+  assert.match(app.copied, /\(conversation not loaded\)/);
+  p.panel.expand(5, p.cx); await settle();
+  p.panel.copyForAgent(p.panel.pulls[0], p.cx);
+  assert.match(app.copied, /@ana commented 2026-02-01:\nlooks fine/);
+  assert.match(app.copied, /@bo approved 2026-02-02/);
 });

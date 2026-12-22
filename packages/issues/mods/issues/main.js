@@ -16,7 +16,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking } from "herdr";
-import { repoOf, fetchIssues, fetchPulls, fetchRuns, searchGitHub, runGroup, runBoard, runsLabel, searchRuns, checksLabel, searchPulls, pullGroups, isDenied, search, grouped, filterMilestone, NONE, VIEWS, forAgent, ago, isPriority, isBlocked, areaOf, typeOf } from "./data.js";
+import { repoOf, fetchIssues, fetchPulls, fetchRuns, searchGitHub, fetchConversation, foldText, verbOf, runGroup, runBoard, runsLabel, searchRuns, checksLabel, searchPulls, pullGroups, isDenied, search, grouped, filterMilestone, NONE, VIEWS, forAgent, ago, isPriority, isBlocked, areaOf, typeOf } from "./data.js";
 
 const MOD = "issues";
 const EVERY = 5 * 60 * 1000;
@@ -25,6 +25,7 @@ const FRESH = 60 * 1000;       // a repository read this recently isn't read aga
 const KEEP_ENTRIES = 16;       // lists kept between switches and restarts: a repository and a key (a state or the PRs) each
 const KEEP_PLACES = 60;        // folders whose repository is remembered
 const KEEP_REFS = 20;          // checkouts whose branches are remembered, to see them move
+const KEEP_TALKS = 100;        // conversations kept in memory (never on disk)
 const KEEP_VIEWS = 60;         // repositories whose chosen view is remembered
 const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept lists (issues and pull requests) may take (the store refuses a value over 1 MiB)
 
@@ -132,6 +133,9 @@ export default class Issues extends View {
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     this.loading = false; this.error = null; this.fetched = 0; this.flash = null; this.copied = null;
     this.expanded = new Set();
+    // Unfolded cards' conversations, in memory only, by talkKey(): { updated, read?, error?, loading, turn }, each
+    // good for the card's `updated` it was read for. `more`: the long comments unfolded with Show more.
+    this.talks = new Map(); this.more = new Set(); this.talkTurn = 0;
     // Folder (`{cwd, on}`) → { root, repo }, and repository on a machine and key (source()) → { issues,
     // fetched, ranked, openTotal, milestones } or { pulls, fetched, total }, most recent last.
     this.places = load("places", {});
@@ -190,6 +194,7 @@ export default class Issues extends View {
     if (JSON.stringify(this.where()) !== this.key) return this.refresh(cx);
     if (this.owed || Date.now() - this.fetched > EVERY) this.refresh(cx);
     this.checkRefs(cx);
+    this.talkShown(cx);
   }
 
   // A commit, merge, pull or push moves a branch: read GitHub again once it has settled, so an
@@ -224,6 +229,8 @@ export default class Issues extends View {
 
   refresh(cx, force = false) {
     if (!enabled()) return;
+    // ↻ reads the conversations again too: the unfolded cards' once the list is in (a read under way is dropped).
+    if (force) this.talks.clear();
     const { cwd, on } = this.where(), key = JSON.stringify({ cwd, on });
     const list = this.shownKey();
     const moved = key !== this.key;
@@ -292,6 +299,7 @@ export default class Issues extends View {
           if (pulling) { this.pulls = read.pulls; this.pullsTotal = read.total; } else { this.runs = read.runs; this.runsTotal = read.total; }
           this.fetched = fetched;
           if (this.ticket === ticket) this.error = null;
+          if (pulling) this.talkShown(cx);
           return;
         }
         const { issues, openTotal, ranked, milestones } = read;
@@ -300,6 +308,7 @@ export default class Issues extends View {
         if (typeof this.milestone === "number" && !milestones.some(m => m.number === this.milestone) && !issues.some(i => i.milestone?.number === this.milestone)) this.milestone = null;
         if (this.ticket === ticket) this.error = null;   // a later read's error stays
         this.startOn(ranked);
+        this.talkShown(cx);
       } catch (e) {
         const error = String(e?.message ?? e);
         // A refused CI read costs only the CI list (the token may lack Actions access and still read issues),
@@ -798,8 +807,55 @@ export default class Issues extends View {
   }
 
   expand(number, cx) {
-    if (this.expanded.has(number)) this.expanded.delete(number); else this.expanded.add(number);
+    if (this.expanded.has(number)) this.expanded.delete(number);
+    else {
+      this.expanded.add(number);
+      // Unfolded again after an error: try again.
+      const i = this.shownItems().find(x => x.number === number);
+      if (i) this.talk(i, cx, true);
+    }
     cx.notify();
+  }
+
+  // The issues or pull requests on screen, whose numbers the unfolded set goes by (none on the CI tab).
+  shownItems() {
+    if (this.tab === "runs") return [];
+    return this.found?.items ?? (this.tab === "pulls" ? this.pulls : this.issues);
+  }
+
+  // A conversation is kept under its repository on its machine, and whether it is an issue's or a pull request's.
+  talkKey(i) { return `${source(this.repo, this.on, "talk")}${this.tab === "pulls" ? "pr" : "issue"}#${i.number}`; }
+  talkFor(i) { return i && this.repo ? this.talks.get(this.talkKey(i)) : undefined; }
+
+  // Read a card's conversation, unless it is read or being read for the card as it is now (its `updated`). An
+  // error is read again only when asked (`retry`: unfolded again, Retry). Only while shown, like every read: a
+  // card unfolded out of sight is read once the panel shows (talkShown). Its errors stay in the card.
+  talk(i, cx, retry = false) {
+    if (!this.repo || !this.shown()) return;
+    const key = this.talkKey(i), had = this.talks.get(key);
+    if (had?.updated === i.updated && (had.loading || !had.error || !retry)) return;
+    const turn = ++this.talkTurn, { repo, root, on } = this, kind = this.tab === "pulls" ? "pr" : "issue", updated = i.updated;
+    this.talks.delete(key);
+    this.talks.set(key, { updated, read: had?.read, loading: true, turn });
+    while (this.talks.size > KEEP_TALKS) this.talks.delete(this.talks.keys().next().value);
+    cx.spawn(async cx => {
+      let read = null, error = null;
+      try { read = await fetchConversation(repo, root, on, kind, i.number); } catch (e) { error = String(e?.message ?? e); }
+      // ↻ or a later read came meanwhile: this one is older than what they bring.
+      if (this.talks.get(key)?.turn !== turn) return;
+      this.talks.set(key, error ? { updated, error, loading: false, turn } : { updated, read, loading: false, turn });
+      cx.notify();
+    });
+  }
+
+  // The unfolded cards whose conversation isn't read for them as they are now (new, or `updated` moved): read them.
+  talkShown(cx) {
+    if (!this.shown()) return;
+    const items = this.shownItems();
+    for (const number of this.expanded) {
+      const i = items.find(x => x.number === number);
+      if (i && this.talkFor(i)?.updated !== i.updated) this.talk(i, cx);
+    }
   }
 
   // Read GitHub again now, even if a read is under way (it may have started before the branches moved).
@@ -816,7 +872,8 @@ export default class Issues extends View {
 
   // Copied to be pasted: the keyboard goes back to the pane.
   copyForAgent(i, cx) {
-    cx.write_to_clipboard(forAgent(this.repo, i, this.tab === "pulls" ? "pr" : "issue"));
+    const talk = this.talkFor(i), read = talk?.read && talk.updated === i.updated ? talk.read : null;
+    cx.write_to_clipboard(forAgent(this.repo, i, this.tab === "pulls" ? "pr" : "issue", read));
     if (this.handle.is_focused()) this.leave();
     const mark = this.copied = { number: i.number };   // its button says so for a moment
     cx.timer.after(1500, cx => { if (this.copied === mark) { this.copied = null; cx.notify(); } });
@@ -916,7 +973,48 @@ export default class Issues extends View {
       .child(i.body
         ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-${i.number}`, i.body).selectable(true)
             .on_link_click((url, cx) => this.open(url, cx)))
-        : div().text_size(11.5).text_color(t.dim).child("No description."));
+        : div().text_size(11.5).text_color(t.dim).child("No description."))
+      .child(this.conversation(i, t));
+  }
+
+  // Below the description: the comments and, on a pull request, the reviews, as one line oldest first.
+  conversation(i, t) {
+    const talk = this.talkFor(i), read = talk?.read, id = `${this.tab}-${i.number}`;
+    if (talk?.error) return v_flex().gap(4).pt(6).border_t(1).border_color(t.border)
+      .child(div().text_size(11.5).text_color(t.blocked).whitespace_normal().child(`Couldn't read the conversation: ${talk.error}`))
+      .child(h_flex().child(this.chip(`talk-retry-${id}`, "Retry", t.accent, t, { strong: true, click: cx => this.talk(i, cx, true) })));
+    if (!read) return div().pt(6).border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim).child("Loading the conversation…");
+    const notes = [read.hidden ? `${read.hidden} hidden` : null, read.earlier ? `${read.earlier} earlier` : null].filter(Boolean);
+    return v_flex().gap(8).pt(6).border_t(1).border_color(t.border)
+      .child(h_flex().gap(6).items_center()
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child(`Conversation · ${read.entries.length}`))
+        .when(Boolean(talk.loading), el => el.child(svg("mods/workspace-chrome/spinner.svg").size(10).spin(900).text_color(t.dim))))
+      .when(notes.length > 0, el => el.child(div().id(`talk-gh-${id}`).text_size(10.5).text_color(t.dim).cursor_pointer().hover(s => s.text_color(t.accent))
+        .tooltip("The hidden comments and the earlier conversation are on GitHub").on_click((_e, cx) => this.open(read.url, cx))
+        .child(`${notes.join(" · ")} · Open on GitHub ↗`)))
+      .when(read.entries.length === 0 && notes.length === 0, el => el.child(div().text_size(11.5).text_color(t.dim).child("No comments yet.")))
+      .children(read.entries.map((e, k) => this.said(e, `${id}-${k}`, `${this.talkKey(i)} ${e.url}`, t)))
+      .when(Boolean(read.threads), el => el.child(div().id(`talk-code-${id}`).text_size(10.5).text_color(t.accent).cursor_pointer()
+        .tooltip("The comments on lines of code are on GitHub").on_click((_e, cx) => this.open(`${i.url}/files`, cx))
+        .child(`${read.threads} code thread${read.threads === 1 ? "" : "s"} ↗`)));
+  }
+
+  // One comment or review: who, what and when, then its text (a long one folded, `more` its key in this.more).
+  // A review with no text is its header alone.
+  said(e, id, more, t) {
+    const color = { approved: t.done, changes: t.blocked }[e.verdict] ?? t.muted, review = e.kind === "review";
+    const { short, long } = foldText(e.body.trim()), unfolded = this.more.has(more);
+    return v_flex().id(`said-${id}`).gap(3).pl(8).border_l(2).border_color(review ? color : t.border)
+      .child(h_flex().flex_wrap().gap(4).text_size(10.5).text_color(t.dim)
+        .child(div().font_semibold().text_color(t.foreground).child(`@${e.author ?? "ghost"}`))
+        .child(div().text_color(review ? color : t.dim).child(verbOf(e)))
+        .child(div().child(`· ${ago(e.at)}`))
+        .when(e.onCode > 0, el => el.child(div().id(`said-code-${id}`).cursor_pointer().text_color(t.accent).tooltip("Its comments on lines of code, on GitHub")
+          .on_click((_e, cx) => this.open(e.url, cx)).child(`· ${e.onCode} on code ↗`))))
+      .when(Boolean(short), el => el.child(div().text_size(12).whitespace_normal()
+        .child(TextView.markdown(`said-md-${id}`, unfolded ? e.body.trim() : short).selectable(true).on_link_click((url, cx) => this.open(url, cx)))))
+      .when(long, el => el.child(h_flex().child(this.chip(`said-more-${id}`, unfolded ? "Show less" : "Show more", t.accent, t,
+        { click: cx => { if (this.more.has(more)) this.more.delete(more); else this.more.add(more); cx.notify(); } }))));
   }
 
   // A "closes #n" chip: scroll to the issue when the Issues tab has it, else open it on GitHub.

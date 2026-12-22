@@ -391,9 +391,71 @@ const hasOpenSubIssues = i => Boolean(i.sub && i.sub.completed < i.sub.total);
 // An issue as text for an agent's prompt. Anyone can write an issue on a public repository, and this
 // is pasted into a terminal: control characters go, since an escape sequence could end the paste
 // early and have the rest taken as typed.
-export function forAgent(repo, i, kind = "issue") {
+// `talk` is its conversation as read (fetchConversation), or null when it isn't read for the issue as it is now.
+export function forAgent(repo, i, kind = "issue", talk = undefined) {
   const clean = s => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
-  return [`GitHub ${kind === "pr" ? "pull request" : "issue"} ${repo}#${i.number}: ${clean(i.title)}\n${i.url}`, clean(i.body).trim() || "(No description.)"].join("\n\n");
+  const parts = [`GitHub ${kind === "pr" ? "pull request" : "issue"} ${repo}#${i.number}: ${clean(i.title)}\n${i.url}`, clean(i.body).trim() || "(No description.)"];
+  if (talk === null) parts.push("(conversation not loaded)");
+  else if (talk) {
+    if (talk.earlier) parts.push(`(${talk.earlier} earlier comment${talk.earlier === 1 ? "" : "s"} not included)`);
+    for (const e of talk.entries) {
+      const said = `@${e.author ?? "ghost"} ${verbOf(e)} ${new Date(e.at).toISOString().slice(0, 10)}:`;
+      parts.push(e.body.trim() ? `${said}\n${clean(e.body).trim()}` : said);
+    }
+  }
+  return parts.join("\n\n");
+}
+
+// ---- The conversation of one issue or pull request ----
+
+const TALK_LAST = 30;
+const TALK_COMMENTS = `comments(last:${TALK_LAST}){totalCount nodes{author{login} body createdAt url isMinimized}}`;
+// The number is written into the query, checked first: `-f number=` sends it as a string, which an Int argument refuses.
+const talkQuery = number => `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issueOrPullRequest(number:${number}){
+  __typename ... on Issue{url ${TALK_COMMENTS}}
+  ... on PullRequest{url ${TALK_COMMENTS} reviews(last:${TALK_LAST}){totalCount nodes{author{login} body state submittedAt createdAt url isMinimized comments{totalCount}}} reviewThreads(first:1){totalCount}}}}}`;
+
+const VERDICTS = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented", DISMISSED: "dismissed" };
+
+// What an entry's header says its author did.
+export const verbOf = e => e.kind === "comment" ? "commented"
+  : { approved: "approved", changes: "requested changes", commented: "reviewed", dismissed: "reviewed (dismissed)" }[e.verdict] ?? "reviewed";
+
+// Comments and reviews as one line, oldest first. Hidden ones (minimized) and a review not sent yet go.
+export function timeline(comments, reviews) {
+  const said = comments.filter(n => !n.isMinimized).map(n => ({ at: Date.parse(n.createdAt), author: n.author?.login ?? null, kind: "comment", verdict: null, body: n.body ?? "", url: n.url, onCode: 0 }));
+  const judged = reviews.filter(n => !n.isMinimized && n.state !== "PENDING").map(n => ({ at: Date.parse(n.submittedAt ?? n.createdAt), author: n.author?.login ?? null, kind: "review",
+    verdict: VERDICTS[n.state] ?? null, body: n.body ?? "", url: n.url, onCode: n.comments?.totalCount ?? 0 }));
+  return [...said, ...judged].sort((a, b) => a.at - b.at);
+}
+
+// The last 30 comments (and a pull request's last 30 reviews) of one issue or pull request, in one query.
+// `hidden`: minimized among those read; `earlier`: the ones before them, not read; `threads`: a pull
+// request's code review threads (null for an issue).
+export async function fetchConversation(repo, root, on, kind, number) {
+  if (!Number.isInteger(number) || number <= 0) throw new Error("bad number");
+  const [name, owner, host = HOST] = repo.split("/").reverse();
+  const r = await exec("gh", graphqlArgs(host, talkQuery(number), owner, name), { cwd: root, on, timeout: TIMEOUT });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+  const n = JSON.parse(r.stdout)?.data?.repository?.issueOrPullRequest;
+  if (!n) throw new Error("GitHub returned no conversation");
+  const comments = n.comments?.nodes ?? [], reviews = (n.reviews?.nodes ?? []).filter(v => v.state !== "PENDING");
+  const before = (c, read) => Math.max(0, (c?.totalCount ?? 0) - read);
+  return { entries: timeline(comments, reviews), hidden: [...comments, ...reviews].filter(v => v.isMinimized).length,
+    earlier: before(n.comments, comments.length) + before(n.reviews, n.reviews?.nodes?.length ?? 0),
+    threads: n.reviewThreads ? n.reviewThreads.totalCount ?? 0 : null, url: n.url };
+}
+
+// A long body (over 8 lines or 800 characters) as its first part, cut at a line, with a code block it
+// cuts open closed again.
+export function foldText(body) {
+  const LINES = 8, CHARS = 800;
+  const lines = body.split("\n");
+  if (lines.length <= LINES && body.length <= CHARS) return { short: body, long: false };
+  let short = lines.slice(0, LINES).join("\n");
+  if (short.length > CHARS) { const cut = short.lastIndexOf("\n", CHARS); short = short.slice(0, cut > 0 ? cut : CHARS); }
+  if ((short.match(/^\s*```/gm) ?? []).length % 2) short += "\n```";
+  return { short, long: true };
 }
 
 // ---- Pull requests and their checks ----

@@ -82,6 +82,17 @@ export const rollup = ({ runs = {}, contexts = {}, nodes = [] } = {}) => {
   return { state: "SUCCESS", contexts: { totalCount: sum(runs) + sum(contexts), checkRunCountsByState: counts(runs), statusContextCountsByState: counts(contexts), nodes } };
 };
 
+// A conversation as GitHub answers `issueOrPullRequest`: an issue's comments, or with `reviews` a pull request's
+// comments, reviews and code threads. The totals default to what is listed.
+export const comment = (day, { author = "ana", body = `c${day}`, hidden = false } = {}) => ({ author: author && { login: author }, body,
+  createdAt: `2026-02-${String(day).padStart(2, "0")}T10:00:00Z`, url: `https://x/c${day}`, isMinimized: hidden });
+export const review = (day, state, { author = "bo", body = "", hidden = false, onCode = 0 } = {}) => ({ author: author && { login: author }, body, state,
+  submittedAt: state === "PENDING" ? null : `2026-02-${String(day).padStart(2, "0")}T12:00:00Z`, createdAt: `2026-02-${String(day).padStart(2, "0")}T11:00:00Z`,
+  url: `https://x/r${day}`, isMinimized: hidden, comments: { totalCount: onCode } });
+export const conversation = ({ comments = [], reviews, commentsTotal = comments.length, reviewsTotal = reviews?.length ?? 0, threads = 0, url = "https://x/1" } = {}) => ({
+  __typename: reviews ? "PullRequest" : "Issue", url, comments: { totalCount: commentsTotal, nodes: comments },
+  ...reviews ? { reviews: { totalCount: reviewsTotal, nodes: reviews }, reviewThreads: { totalCount: threads } } : {} });
+
 // Is this program one that writes? Null only for the shapes the panel runs: `git rev-parse --show-toplevel`,
 // `git for-each-ref --format=... refs/heads refs/remotes`, `gh repo view --json url -q .url`, and `gh api --hostname <host> repos/<o>/<n>/actions/runs?per_page=100`, and `gh api graphql --hostname <host>`
 // followed by nothing but `-f key=value` pairs (key: query, owner, name, cursor or search), with exactly one query that starts with `query` and has no `mutation` or `subscription` word.
@@ -111,13 +122,17 @@ export async function open({ kept = {}, ...state } = {}) {
   for (const [k, v] of Object.entries(kept)) stored.setItem(k, JSON.stringify(v));
   app.violations ??= [];
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
-    commands: [], calls: [], texts: null, tips: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false, runs: [], runsTotal: null, found: [], foundTotal: null }, state);
+    commands: [], calls: [], texts: null, tips: null, total: null, closedTotal: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, closed: [], milestones: [], props: null, pulls: [], pullsTotal: null, pullsMore: false, runs: [], runsTotal: null, found: [], foundTotal: null, talks: {}, talkFails: null }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
     const wrote = writes(cmd, args);
     if (wrote) app.violations.push(wrote);
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
     const closed = args.some(a => a.includes("states:CLOSED")), list = closed ? app.closed : app.issues;
     if (args[0] === "api" && /actions\/runs\?/.test(args[3] ?? "")) return { code: 0, stdout: JSON.stringify({ total_count: app.runsTotal ?? app.runs.length, workflow_runs: app.runs }), stderr: "" };
+    // A conversation: `app.talks` by number (an empty issue's when not there, none when null); `app.talkFails` is gh's error, when set.
+    const asked = /issueOrPullRequest\(number:(\d+)\)/.exec(args.find(a => a.startsWith("query=")) ?? "");
+    if (asked) return app.talkFails ? { code: 1, stdout: "", stderr: app.talkFails }
+      : { code: 0, stdout: JSON.stringify({ data: { repository: { issueOrPullRequest: asked[1] in app.talks ? app.talks[asked[1]] : conversation() } } }), stderr: "" };
     const searched = args.find(a => a.startsWith("search="));
     if (searched) return { code: 0, stdout: JSON.stringify({ data: { search: { issueCount: app.foundTotal ?? app.found.length, nodes: app.found } } }), stderr: "" };
     const pulling = args.some(a => a.includes("pullRequests("));

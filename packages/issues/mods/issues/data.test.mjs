@@ -2,13 +2,13 @@
 // What labels say, the groups and their order, the search, and the text for an agent.
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { data, app, open, node, pull, rollup, writes } from "../../../../docs/tests/issues-host.mjs";
+import { data, app, open, node, pull, rollup, writes, comment, review, conversation } from "../../../../docs/tests/issues-host.mjs";
 
 // Nothing a stub answers writes either: the host notes the program it runs, and a stub that answers by itself does too.
 afterEach(() => { assert.deepEqual(app.violations ?? [], [], "a program that writes was run"); app.violations = []; });
 const noted = (cmd, args) => { const wrote = writes(cmd, args); if (wrote) app.violations.push(wrote); };
 
-const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, fetchRuns, searchGitHub, withState, runGroup, runsLabel, runBoard, searchRuns, priorityFromField, filterMilestone, NONE } = data;
+const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, fetchIssues, fetchRuns, searchGitHub, fetchConversation, timeline, foldText, withState, runGroup, runsLabel, runBoard, searchRuns, priorityFromField, filterMilestone, NONE } = data;
 
 test("priority labels in the spellings repositories use, from 0 (most urgent) to 3", () => {
   const priorities = {
@@ -571,4 +571,83 @@ test("every read the mod runs passes the read-only guard, the runs and the searc
   assert.deepEqual(app.violations, []);
   const { readFileSync } = await import("node:fs");
   assert.doesNotMatch(readFileSync(new URL("data.js", import.meta.url), "utf8"), /mutation|"-F"|"--paginate"|"--input"/);
+});
+
+// ---- The conversation of an unfolded issue or pull request ----
+
+const talked = async (number, talk, { kind = "issue", repo = "me/a" } = {}) => {
+  await open({ talks: { [number]: talk } });
+  app.calls.length = 0;
+  return { result: await fetchConversation(repo, "/a", null, kind, number), calls: app.calls.map(a => [...a]) };
+};
+
+test("fetchConversation is one read-only query with the number written into it", async () => {
+  const { calls } = await talked(42, conversation(), { repo: "git.example.com/me/a" });
+  assert.equal(calls.length, 1);
+  const [args] = calls;
+  assert.deepEqual(args.slice(0, 4), ["api", "graphql", "--hostname", "git.example.com"]);
+  assert.ok(args.find(a => a.startsWith("query=")).includes("issueOrPullRequest(number:42)"));
+  assert.ok(args.includes("owner=me") && args.includes("name=a"));
+  assert.equal(writes("gh", args), null);
+  assert.deepEqual(app.violations, []);
+});
+
+test("fetchConversation refuses a number that isn't a positive whole one, and runs nothing", async () => {
+  await open();
+  app.calls.length = 0;
+  for (const n of ["42; mutation", 0, -1, 1.5, "7"]) await assert.rejects(fetchConversation("me/a", "/a", null, "issue", n), /bad number/, String(n));
+  assert.equal(app.calls.length, 0);
+});
+
+test("an issue's comments in date order, the hidden ones left out and counted", async () => {
+  const { result } = await talked(3, conversation({ comments: [comment(5, { body: "late" }), comment(2, { hidden: true }), comment(1, { author: null, body: "first" })] }));
+  assert.deepEqual(result.entries.map(e => [e.author, e.kind, e.verdict, e.body]), [[null, "comment", null, "first"], ["ana", "comment", null, "late"]]);
+  assert.equal(result.entries[0].at, Date.parse("2026-02-01T10:00:00Z"));
+  assert.deepEqual([result.hidden, result.earlier, result.threads, result.url], [1, 0, null, "https://x/1"]);
+});
+
+test("a pull request's comments and reviews on one line, with what came before and its code threads", async () => {
+  const comments = Array.from({ length: 30 }, (_, k) => comment(k % 28 + 1));
+  const reviews = [review(3, "CHANGES_REQUESTED", { body: "fix it", onCode: 4 }), review(4, "PENDING"), review(5, "APPROVED"), review(6, "COMMENTED"), review(7, "DISMISSED")];
+  const { result } = await talked(9, conversation({ comments, commentsTotal: 40, reviews: reviews.slice(0, 2), reviewsTotal: 2, threads: 5 }), { kind: "pr" });
+  assert.deepEqual([result.earlier, result.threads, result.hidden], [10, 5, 0]);
+  const changes = result.entries.find(e => e.kind === "review");
+  assert.deepEqual([changes.verdict, changes.body, changes.onCode, changes.at], ["changes", "fix it", 4, Date.parse("2026-02-03T12:00:00Z")]);
+  assert.equal(result.entries.filter(e => e.kind === "review").length, 1, "the pending review is left out");
+  assert.deepEqual(timeline([], reviews.slice(2)).map(e => e.verdict), ["approved", "commented", "dismissed"]);
+});
+
+test("fetchConversation throws gh's error, and when GitHub answers no conversation", async () => {
+  await open({ talkFails: "HTTP 502: Bad gateway" });
+  await assert.rejects(fetchConversation("me/a", "/a", null, "issue", 1), /Bad gateway/);
+  await open({ talks: { 1: null } });
+  await assert.rejects(fetchConversation("me/a", "/a", null, "issue", 1), /GitHub returned no conversation/);
+});
+
+test("foldText cuts a long body at a line, and closes a code block it cuts open", () => {
+  const nine = Array.from({ length: 9 }, (_, k) => `line ${k}`).join("\n");
+  assert.deepEqual(foldText(nine), { short: nine.split("\n").slice(0, 8).join("\n"), long: true });
+  assert.deepEqual(foldText("a\nb"), { short: "a\nb", long: false });
+  const wide = foldText("x".repeat(801));
+  assert.equal(wide.long, true);
+  assert.ok(wide.short.length <= 800);
+  assert.equal(foldText("x".repeat(800)).long, false);
+  const code = foldText(["text", "```js", "1", "2", "3", "4", "5", "6", "7"].join("\n"));
+  assert.equal(code.long, true);
+  assert.equal((code.short.match(/^```/gm) ?? []).length, 2);
+  assert.ok(code.short.endsWith("```"));
+});
+
+test("Copy for agent adds the conversation once read, without control characters, or says it isn't loaded", () => {
+  const i = { number: 4, title: "t", url: "https://x/4", body: "b" };
+  const talk = { entries: [
+    { at: Date.parse("2026-02-01T10:00:00Z"), author: "ana", kind: "comment", verdict: null, body: "see \u001b[31mthis\u0007", url: "u1", onCode: 0 },
+    { at: Date.parse("2026-02-02T10:00:00Z"), author: null, kind: "review", verdict: "changes", body: "", url: "u2", onCode: 0 }], hidden: 1, earlier: 0, threads: 0, url: "https://x/4" };
+  const text = forAgent("me/a", i, "pr", talk);
+  assert.match(text, /@ana commented 2026-02-01/);
+  assert.match(text, /@ghost requested changes 2026-02-02/);
+  assert.match(text, /see \[31mthis/);
+  assert.doesNotMatch(text, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+  assert.match(forAgent("me/a", i, "issue", null), /\(conversation not loaded\)/);
+  assert.doesNotMatch(forAgent("me/a", i, "issue"), /conversation/);
 });
