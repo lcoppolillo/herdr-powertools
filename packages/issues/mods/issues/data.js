@@ -125,7 +125,7 @@ export async function fetchRuns(repo, root, on) {
   }
   const { workflow_runs, total_count } = JSON.parse(r.stdout) ?? {};
   if (!Array.isArray(workflow_runs)) throw new Error("GitHub returned no workflow runs");
-  const runs = workflow_runs.map(w => ({ id: w.id, workflow: w.name, branch: w.head_branch ?? "", event: w.event, status: w.status, conclusion: w.conclusion ?? null, url: w.html_url, at: Date.parse(w.created_at) }));
+  const runs = workflow_runs.map(w => ({ id: w.id, workflow: w.name ?? "", branch: w.head_branch ?? "", event: w.event ?? "", status: w.status, conclusion: w.conclusion ?? null, url: w.html_url, at: Date.parse(w.created_at) }));
   return { runs, total: total_count ?? runs.length };
 }
 
@@ -147,12 +147,12 @@ export function runsLabel(run) {
 
 const RUN_GROUPS = ["failing", "running", "passed", "other", "pulls"];
 
-// The board: the last run of each workflow on each branch (`last`, with the earlier ones in `history`,
+// The board: the last run of each workflow on each branch, a pull request's runs apart from the branch's own (`last`, with the earlier ones in `history`,
 // newest first), in the group `last` falls in. Groups in order, empty ones left out, each newest first.
 export function runBoard(runs) {
   const by = new Map();
   for (const r of [...runs].sort((a, b) => b.at - a.at)) {
-    const key = `${r.workflow}\n${r.branch}`;
+    const key = `${r.workflow}\n${r.branch}${runGroup(r) === "pulls" ? "\npull" : ""}`;
     if (!by.has(key)) by.set(key, { key, last: r, history: [] });
     else by.get(key).history.push(r);
   }
@@ -417,16 +417,17 @@ nodes{${PULL_NODE}
 }}}}`;
 
 // One search of the repository's issues or pull requests with GitHub's own syntax. The text goes only in
-// the `search` variable, never into the query; the query is fixed, one of two.
+// the `search` variable, never into the query; the query is fixed, one of a few (by kind and fields).
 const searchQuery = (kind, fields) => `query($search:String!){search(type:ISSUE, query:$search, first:50){
 issueCount
 nodes{... on ${kind === "pr" ? `PullRequest{${PULL_NODE}` : `Issue{${issueNode(fields)}`}}}
 }}`;
 
 // `text` with the state the selector says added (`is:open` or `is:closed`), unless it already names one
-// (`is:open`, `is:closed` or `state:`, in any case); All adds nothing.
+// (`is:open`, `is:closed`, `is:merged`, `is:unmerged`, `state:`, `merged:`, `closed:` or `reason:`, also
+// negated, in any case); All adds nothing.
 export function withState(text, state) {
-  if (state === "all" || /(^|\s)(is:open|is:closed|state:)/i.test(text)) return text;
+  if (state === "all" || /(^|\s)-?(is:(open|closed|merged|unmerged)|state:|merged:|closed:|reason:)/i.test(text)) return text;
   return `${text} is:${state}`;
 }
 
@@ -435,7 +436,8 @@ export function withState(text, state) {
 // (`total`). `fielded` says the repository takes its priority from the Priority field alone.
 export async function searchGitHub(repo, root, on, text, { kind, state, fielded = false }) {
   const [name, owner, host = HOST] = repo.split("/").reverse();
-  const search = `repo:${owner}/${name} is:${kind} ${withState(text, state)}`;
+  const typed = text.replace(/(^|\s)-?(repo|org|user):\S*/gi, "$1").replace(/\s+/g, " ").trim();
+  const search = `repo:${owner}/${name} is:${kind} ${withState(typed, state)}`;
   const run = fields => exec("gh", ["api", "graphql", "--hostname", host, "-f", `query=${searchQuery(kind, fields)}`, "-f", `search=${search}`], { cwd: root, on, timeout: TIMEOUT });
   let r = await run(true);
   if (r.code !== 0 && kind !== "pr" && /issueFieldValues/.test(r.stderr + r.stdout)) r = await run(false);

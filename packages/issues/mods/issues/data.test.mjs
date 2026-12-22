@@ -442,6 +442,19 @@ test("runBoard keeps the same workflow on two branches apart", () => {
   assert.equal(board[0].rows.length, 2);
 });
 
+test("runBoard keeps a pull request's run apart from the same branch", () => {
+  const board = runBoard([run(1, { at: 1, conclusion: "failure" }), run(2, { at: 2, event: "pull_request" })]);
+  assert.deepEqual(board.map(g => [g.id, g.rows.map(r => r.last.id)]), [["failing", [1]], ["pulls", [2]]]);
+});
+
+test("a run with no name is kept and searchable", async () => {
+  await open();
+  answering(() => ({ code: 0, stdout: JSON.stringify({ total_count: 1, workflow_runs: [raw(1, { name: null, event: null })] }), stderr: "" }));
+  const { runs } = await fetchRuns("me/a", "/a", null);
+  assert.equal(runs[0].workflow, "");
+  assert.equal(searchRuns(runBoard(runs).flatMap(g => g.rows), "main").length, 1);
+});
+
 test("searchRuns matches workflow, branch and event", () => {
   const rows = runBoard([run(1, { workflow: "Nightly", event: "schedule" }), run(2, { workflow: "Checks", branch: "dev" })])[0].rows;
   assert.deepEqual(searchRuns(rows, "nightly").map(r => r.last.workflow), ["Nightly"]);
@@ -463,6 +476,17 @@ test("withState adds the state the selector says, unless the text already says o
   const table = [["bug", "open", "bug is:open"], ["bug", "closed", "bug is:closed"], ["bug", "all", "bug"],
     ["is:closed bug", "open", "is:closed bug"], ["state:open x", "closed", "state:open x"], ["IS:OPEN x", "closed", "IS:OPEN x"]];
   for (const [text, state, want] of table) assert.equal(withState(text, state), want, `${text} / ${state}`);
+});
+
+test("withState leaves state-implying qualifiers alone", () => {
+  for (const text of ["fix is:merged", "merged:>2024-01-01", "closed:>2024-01-01", "reason:completed", "-is:open bug", "is:unmerged x", "-state:closed x", "IS:MERGED x"]) assert.equal(withState(text, "open"), text, text);
+  assert.equal(withState("bug", "open"), "bug is:open");
+});
+
+test("searchGitHub keeps the search in this repository", async () => {
+  const { calls } = await found([], { text: "repo:x/y -repo:z/w org:o user:u bug" });
+  const search = calls[0].find(x => x.startsWith("search="));
+  assert.equal(search, "search=repo:me/a is:issue bug is:open");
 });
 
 test("searchGitHub sends the user's text only as the search variable", async () => {

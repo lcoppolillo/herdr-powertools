@@ -1,6 +1,7 @@
 // The Issues panel: the GitHub issues (open, closed or all) of the repository the focused pane is in, grouped by
-// priority, flow, area or type, with what blocks what, and a PRs tab with its open pull requests and
-// their checks. It only reads: nothing here writes to GitHub.
+// priority, flow, area or type, with what blocks what, a PRs tab with its open pull requests and
+// their checks, and a CI tab with the workflow runs. The search field can also ask GitHub itself, by
+// hand. It only reads: nothing here writes to GitHub.
 //
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, every few minutes while shown,
@@ -264,7 +265,7 @@ export default class Issues extends View {
               }
             }
             if (!found.repo) {
-              if (was && isDenied(found.error ?? "")) this.drop(was, on, list, turn);
+              if (was && isDenied(found.error ?? "")) this.drop(was, on, KEYS, turn);
               this.forget(key); this.show(null, root, on);
               this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
               return;
@@ -301,9 +302,12 @@ export default class Issues extends View {
         this.startOn(ranked);
       } catch (e) {
         const error = String(e?.message ?? e);
-        const gone = isDenied(error) && this.drop(repo, on, list, turn);
+        // A refused CI read costs only the CI list (the token may lack Actions access and still read issues),
+        // unless the login itself is refused.
+        const only = list === "runs" && !/bad credentials|http 401\b|gh auth login/i.test(error);
+        const gone = isDenied(error) && this.drop(repo, on, only ? ["runs"] : KEYS, turn);
         // Another state or tab may be on screen by now: its list and its time are not this read's to touch.
-        if (gone || (this.ticket === ticket && list === this.shownKey())) { this.error = error; this.fetched = Date.now(); }
+        if ((gone && !only) || (this.ticket === ticket && list === this.shownKey())) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
         cx.notify();
@@ -361,20 +365,21 @@ export default class Issues extends View {
     this.saveCache();
   }
 
-  // GitHub refused a read: what was kept from before goes, under every key (each state and the PRs),
-  // also from the list. True if it was on screen.
-  drop(repo, on, _key, turn) {
-    // A later read under any key was let in: this refusal is older than what it brought.
-    if (KEYS.some(k => turn <= (this.newest.get(source(repo, on, k)) ?? 0))) return false;
+  // GitHub refused a read: what was kept from before goes, under every key (each state, the PRs and CI),
+  // or only under `keys`, also from the list. True if it was on screen.
+  drop(repo, on, keys, turn) {
+    // A later read under any of these keys was let in: this refusal is older than what it brought.
+    if (keys.some(k => turn <= (this.newest.get(source(repo, on, k)) ?? 0))) return false;
     let saved = false;
-    for (const s of KEYS) {
+    for (const s of keys) {
       const from = source(repo, on, s);
       this.newest.set(from, Math.max(turn, this.newest.get(from) ?? 0));
       if (this.cache.delete(from)) saved = true;
     }
     if (saved) this.saveCache();
     if (this.repo !== repo || this.on !== on) return false;
-    this.issues = []; this.openTotal = 0; this.milestones = []; this.pulls = []; this.pullsTotal = 0; this.runs = []; this.runsTotal = 0;
+    if (keys.includes("runs")) { this.runs = []; this.runsTotal = 0; }
+    if (keys.length > 1) { this.issues = []; this.openTotal = 0; this.milestones = []; this.pulls = []; this.pullsTotal = 0; }
     return true;
   }
 
@@ -508,6 +513,7 @@ export default class Issues extends View {
   }
 
   clearSearch() {
+    this.found = null;
     if (this.query.value()) this.query.set_value("");
     this.foldedInSearch.clear();
   }
@@ -644,7 +650,7 @@ export default class Issues extends View {
       try { read = await searchGitHub(repo, root, on, text, { kind, state, fielded }); } catch (e) { error = String(e?.message ?? e); }
       const f = this.found;
       if (f?.turn === turn && this.repo === repo && this.on === on && this.tab === tab && (tab === "pulls" || this.state === state)) {
-        this.found = { ...f, items: read?.items ?? f.items, total: read?.total ?? f.total, error, loading: false };
+        this.found = { ...f, items: read?.items ?? [], total: read?.total ?? 0, error, loading: false };
       }
       cx.notify();
     });
@@ -786,6 +792,7 @@ export default class Issues extends View {
   }
 
   toggle(group, cx) {
+    if (this.found) return;   // the GitHub results' header has nothing to fold
     this.setFolded(group, !this.isFolded(group));
     cx.notify();
   }
@@ -822,13 +829,17 @@ export default class Issues extends View {
   jump({ number, url, elsewhere }, cx) {
     if (elsewhere) return this.open(url, cx);
     const view = this.shownView, among = list => list.some(i => i.number === number);
-    if (among(this.listed()) && !among(search(this.listed(), this.query.value()))) this.clearSearch();
-    const group = grouped(view, search(this.listed(), this.query.value())).find(g => g.issues.some(i => i.number === number));
-    if (!group) return this.open(url, cx);
-    const k = `${view}:${group.id}`;
-    if (this.folded().has(k)) this.fold(k, false);
-    const rows = this.rows();
-    this.moveTo(rows, rows.findIndex(r => r.i?.number === number));
+    // GitHub results stay as they are: the issue is among them, or opens on GitHub.
+    if (!this.found) {
+      if (among(this.listed()) && !among(search(this.listed(), this.query.value()))) this.clearSearch();
+      const group = grouped(view, search(this.listed(), this.query.value())).find(g => g.issues.some(i => i.number === number));
+      if (!group) return this.open(url, cx);
+      const k = `${view}:${group.id}`;
+      if (this.folded().has(k)) this.fold(k, false);
+    }
+    const rows = this.rows(), at = rows.findIndex(r => r.i?.number === number);
+    if (at < 0) return this.open(url, cx);
+    this.moveTo(rows, at);
     this.flash = number;
     const mark = this.flash;
     cx.timer.after(1800, cx => { if (this.flash === mark) { this.flash = null; cx.notify(); } });
@@ -1035,10 +1046,10 @@ export default class Issues extends View {
     // The CI tab's summary and its empty text.
     let runsSummary = "", runsEmpty = null;
     if (ci) {
-      const all = runBoard(runs).flatMap(g => g.rows), hit = this.runGroups(text).reduce((n, g) => n + g.issues.length, 0);
+      const all = runBoard(runs).flatMap(g => g.rows), names = new Set(all.map(r => r.last.workflow)).size, hit = this.runGroups(text).reduce((n, g) => n + g.issues.length, 0);
       const failing = all.filter(r => runGroup(r.last) === "failing").length, going = all.filter(r => runGroup(r.last) === "running").length;
       const cut = this.runsTotal > runs.length ? `last ${runs.length} of ${this.runsTotal} runs` : null;
-      runsSummary = text ? `${hit} of ${all.length} match` : [`${all.length} workflow${all.length === 1 ? "" : "s"}`, failing && `${failing} failing`, going && `${going} running`, cut].filter(Boolean).join(" · ");
+      runsSummary = text ? `${hit} of ${all.length} match` : [`${names} workflow${names === 1 ? "" : "s"}`, failing && `${failing} failing`, going && `${going} running`, cut].filter(Boolean).join(" · ");
       runsEmpty = this.error ? null : this.loading && !runs.length ? "Loading workflow runs…" : !runs.length && this.repo ? "No workflow runs" : runs.length && !hit ? "No workflows match" : null;
     }
     const summary = ci ? runsSummary : pulling ? pullsSummary : text ? `${found.length} of ${listed.length} ${more ? `read match (${this.openTotal} open)` : this.state === "open" ? "open match" : "match"}` : [counts, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");

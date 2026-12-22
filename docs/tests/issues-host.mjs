@@ -84,7 +84,7 @@ export const rollup = ({ runs = {}, contexts = {}, nodes = [] } = {}) => {
 
 // Is this program one that writes? Null only for the shapes the panel runs: `git rev-parse --show-toplevel`,
 // `git for-each-ref --format=... refs/heads refs/remotes`, `gh repo view --json url -q .url`, and `gh api --hostname <host> repos/<o>/<n>/actions/runs?per_page=100`, and `gh api graphql --hostname <host>`
-// followed by nothing but `-f key=value` pairs (key: query, owner, name, cursor or search) whose query is a read.
+// followed by nothing but `-f key=value` pairs (key: query, owner, name, cursor or search), with exactly one query that starts with `query` and has no `mutation` or `subscription` word.
 // Anything else is described, as a write.
 export const writes = (cmd, args) => {
   const same = (...want) => args.length === want.length && want.every((w, i) => w === args[i]);
@@ -97,8 +97,9 @@ export const writes = (cmd, args) => {
   if (args.length === 4 && args[0] === "api" && args[1] === "--hostname" && args[2] && /^repos\/[^/?]+\/[^/?]+\/actions\/runs\?per_page=100$/.test(args[3])) return null;
   const rest = args.slice(4);
   const pairs = rest.length > 0 && rest.length % 2 === 0 && rest.every((a, i) => i % 2 === 0 ? a === "-f" : /^(query|owner|name|cursor|search)=/.test(a));
-  const query = rest.find(a => a.startsWith("query="))?.slice(6) ?? "";
-  if (args[0] === "api" && args[1] === "graphql" && args[2] === "--hostname" && args[3] && pairs && /^\s*query\b/.test(query)) return null;
+  const queries = rest.filter(a => a.startsWith("query="));
+  const query = queries[0]?.slice(6) ?? "";
+  if (args[0] === "api" && args[1] === "graphql" && args[2] === "--hostname" && args[3] && pairs && queries.length === 1 && /^\s*query\b/.test(query) && !/\b(mutation|subscription)\b/i.test(query)) return null;
   return `gh ${args.join(" ")}`.slice(0, 40).trim();
 };
 
