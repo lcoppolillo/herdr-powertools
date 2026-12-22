@@ -399,7 +399,7 @@ export function forAgent(repo, i, kind = "issue", talk = undefined) {
   else if (talk) {
     if (talk.earlier) parts.push(`(${talk.earlier} earlier comment${talk.earlier === 1 ? "" : "s"} not included)`);
     for (const e of talk.entries) {
-      const said = `@${e.author ?? "ghost"} ${verbOf(e)} ${new Date(e.at).toISOString().slice(0, 10)}:`;
+      const said = `@${e.author ?? "ghost"} ${e.verb} ${new Date(e.at).toISOString().slice(0, 10)}:`;
       parts.push(e.body.trim() ? `${said}\n${clean(e.body).trim()}` : said);
     }
   }
@@ -415,17 +415,16 @@ const talkQuery = number => `query($owner:String!,$name:String!){repository(owne
   __typename ... on Issue{url ${TALK_COMMENTS}}
   ... on PullRequest{url ${TALK_COMMENTS} reviews(last:${TALK_LAST}){totalCount nodes{author{login} body state submittedAt createdAt url isMinimized comments{totalCount}}} reviewThreads(first:1){totalCount}}}}}`;
 
-const VERDICTS = { APPROVED: "approved", CHANGES_REQUESTED: "changes", COMMENTED: "commented", DISMISSED: "dismissed" };
-
-// What an entry's header says its author did.
-export const verbOf = e => e.kind === "comment" ? "commented"
-  : { approved: "approved", changes: "requested changes", commented: "reviewed", dismissed: "reviewed (dismissed)" }[e.verdict] ?? "reviewed";
+// What each review state says its author did, and the colour name main.js draws it in (null: muted).
+const REVIEW_SAYS = { APPROVED: ["approved", "done"], CHANGES_REQUESTED: ["requested changes", "blocked"], COMMENTED: ["reviewed", null], DISMISSED: ["reviewed (dismissed)", null] };
 
 // Comments and reviews as one line, oldest first. Hidden ones (minimized) and a review not sent yet go.
 export function timeline(comments, reviews) {
-  const said = comments.filter(n => !n.isMinimized).map(n => ({ at: Date.parse(n.createdAt), author: n.author?.login ?? null, kind: "comment", verdict: null, body: n.body ?? "", url: n.url, onCode: 0 }));
-  const judged = reviews.filter(n => !n.isMinimized && n.state !== "PENDING").map(n => ({ at: Date.parse(n.submittedAt ?? n.createdAt), author: n.author?.login ?? null, kind: "review",
-    verdict: VERDICTS[n.state] ?? null, body: n.body ?? "", url: n.url, onCode: n.comments?.totalCount ?? 0 }));
+  const said = comments.filter(n => !n.isMinimized).map(n => ({ at: Date.parse(n.createdAt), author: n.author?.login ?? null, kind: "comment", verb: "commented", tone: null, body: n.body ?? "", url: n.url, onCode: 0 }));
+  const judged = reviews.filter(n => !n.isMinimized && n.state !== "PENDING").map(n => {
+    const [verb, tone] = REVIEW_SAYS[n.state] ?? ["reviewed", null];
+    return { at: Date.parse(n.submittedAt ?? n.createdAt), author: n.author?.login ?? null, kind: "review", verb, tone, body: n.body ?? "", url: n.url, onCode: n.comments?.totalCount ?? 0 };
+  });
   return [...said, ...judged].sort((a, b) => a.at - b.at);
 }
 
@@ -439,9 +438,9 @@ export async function fetchConversation(repo, root, on, kind, number) {
   if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
   const n = JSON.parse(r.stdout)?.data?.repository?.issueOrPullRequest;
   if (!n) throw new Error("GitHub returned no conversation");
-  const comments = n.comments?.nodes ?? [], reviews = (n.reviews?.nodes ?? []).filter(v => v.state !== "PENDING");
+  const comments = n.comments?.nodes ?? [], reviews = n.reviews?.nodes ?? [];
   const before = (c, read) => Math.max(0, (c?.totalCount ?? 0) - read);
-  return { entries: timeline(comments, reviews), hidden: [...comments, ...reviews].filter(v => v.isMinimized).length,
+  return { entries: timeline(comments, reviews), hidden: [...comments, ...reviews.filter(v => v.state !== "PENDING")].filter(v => v.isMinimized).length,
     earlier: before(n.comments, comments.length) + before(n.reviews, n.reviews?.nodes?.length ?? 0),
     threads: n.reviewThreads ? n.reviewThreads.totalCount ?? 0 : null, url: n.url };
 }

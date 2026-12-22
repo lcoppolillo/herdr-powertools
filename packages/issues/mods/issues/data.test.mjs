@@ -601,7 +601,7 @@ test("fetchConversation refuses a number that isn't a positive whole one, and ru
 
 test("an issue's comments in date order, the hidden ones left out and counted", async () => {
   const { result } = await talked(3, conversation({ comments: [comment(5, { body: "late" }), comment(2, { hidden: true }), comment(1, { author: null, body: "first" })] }));
-  assert.deepEqual(result.entries.map(e => [e.author, e.kind, e.verdict, e.body]), [[null, "comment", null, "first"], ["ana", "comment", null, "late"]]);
+  assert.deepEqual(result.entries.map(e => [e.author, e.kind, e.verb, e.tone, e.body]), [[null, "comment", "commented", null, "first"], ["ana", "comment", "commented", null, "late"]]);
   assert.equal(result.entries[0].at, Date.parse("2026-02-01T10:00:00Z"));
   assert.deepEqual([result.hidden, result.earlier, result.threads, result.url], [1, 0, null, "https://x/1"]);
 });
@@ -612,9 +612,15 @@ test("a pull request's comments and reviews on one line, with what came before a
   const { result } = await talked(9, conversation({ comments, commentsTotal: 40, reviews: reviews.slice(0, 2), reviewsTotal: 2, threads: 5 }), { kind: "pr" });
   assert.deepEqual([result.earlier, result.threads, result.hidden], [10, 5, 0]);
   const changes = result.entries.find(e => e.kind === "review");
-  assert.deepEqual([changes.verdict, changes.body, changes.onCode, changes.at], ["changes", "fix it", 4, Date.parse("2026-02-03T12:00:00Z")]);
+  assert.deepEqual([changes.verb, changes.body, changes.onCode, changes.at], ["requested changes", "fix it", 4, Date.parse("2026-02-03T12:00:00Z")]);
   assert.equal(result.entries.filter(e => e.kind === "review").length, 1, "the pending review is left out");
-  assert.deepEqual(timeline([], reviews.slice(2)).map(e => e.verdict), ["approved", "commented", "dismissed"]);
+  assert.deepEqual(timeline([], reviews.slice(2)).map(e => [e.verb, e.tone]), [["approved", "done"], ["reviewed", null], ["reviewed (dismissed)", null]]);
+  assert.equal(changes.tone, "blocked");
+});
+
+test("a pending review is left out once, and a minimized review is counted as hidden", async () => {
+  const { result } = await talked(9, conversation({ reviews: [review(3, "COMMENTED", { hidden: true }), review(4, "PENDING"), review(5, "APPROVED")], reviewsTotal: 3 }), { kind: "pr" });
+  assert.deepEqual([result.entries.length, result.hidden], [1, 1]);
 });
 
 test("fetchConversation throws gh's error, and when GitHub answers no conversation", async () => {
@@ -641,8 +647,8 @@ test("foldText cuts a long body at a line, and closes a code block it cuts open"
 test("Copy for agent adds the conversation once read, without control characters, or says it isn't loaded", () => {
   const i = { number: 4, title: "t", url: "https://x/4", body: "b" };
   const talk = { entries: [
-    { at: Date.parse("2026-02-01T10:00:00Z"), author: "ana", kind: "comment", verdict: null, body: "see \u001b[31mthis\u0007", url: "u1", onCode: 0 },
-    { at: Date.parse("2026-02-02T10:00:00Z"), author: null, kind: "review", verdict: "changes", body: "", url: "u2", onCode: 0 }], hidden: 1, earlier: 0, threads: 0, url: "https://x/4" };
+    { at: Date.parse("2026-02-01T10:00:00Z"), author: "ana", kind: "comment", verb: "commented", tone: null, body: "see \u001b[31mthis\u0007", url: "u1", onCode: 0 },
+    { at: Date.parse("2026-02-02T10:00:00Z"), author: null, kind: "review", verb: "requested changes", tone: "blocked", body: "", url: "u2", onCode: 0 }], hidden: 1, earlier: 0, threads: 0, url: "https://x/4" };
   const text = forAgent("me/a", i, "pr", talk);
   assert.match(text, /@ana commented 2026-02-01/);
   assert.match(text, /@ghost requested changes 2026-02-02/);

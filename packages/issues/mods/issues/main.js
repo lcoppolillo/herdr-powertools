@@ -16,7 +16,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking } from "herdr";
-import { repoOf, fetchIssues, fetchPulls, fetchRuns, searchGitHub, fetchConversation, foldText, verbOf, runGroup, runBoard, runsLabel, searchRuns, checksLabel, searchPulls, pullGroups, isDenied, search, grouped, filterMilestone, NONE, VIEWS, forAgent, ago, isPriority, isBlocked, areaOf, typeOf } from "./data.js";
+import { repoOf, fetchIssues, fetchPulls, fetchRuns, searchGitHub, fetchConversation, foldText, runGroup, runBoard, runsLabel, searchRuns, checksLabel, searchPulls, pullGroups, isDenied, search, grouped, filterMilestone, NONE, VIEWS, forAgent, ago, isPriority, isBlocked, areaOf, typeOf } from "./data.js";
 
 const MOD = "issues";
 const EVERY = 5 * 60 * 1000;
@@ -229,7 +229,7 @@ export default class Issues extends View {
 
   refresh(cx, force = false) {
     if (!enabled()) return;
-    // ↻ reads the conversations again too: the unfolded cards' once the list is in (a read under way is dropped).
+    // ↻ reads the conversations again too: the unfolded cards' once the list read ends, even a failed one (a read under way is dropped).
     if (force) this.talks.clear();
     const { cwd, on } = this.where(), key = JSON.stringify({ cwd, on });
     const list = this.shownKey();
@@ -299,7 +299,6 @@ export default class Issues extends View {
           if (pulling) { this.pulls = read.pulls; this.pullsTotal = read.total; } else { this.runs = read.runs; this.runsTotal = read.total; }
           this.fetched = fetched;
           if (this.ticket === ticket) this.error = null;
-          if (pulling) this.talkShown(cx);
           return;
         }
         const { issues, openTotal, ranked, milestones } = read;
@@ -308,7 +307,6 @@ export default class Issues extends View {
         if (typeof this.milestone === "number" && !milestones.some(m => m.number === this.milestone) && !issues.some(i => i.milestone?.number === this.milestone)) this.milestone = null;
         if (this.ticket === ticket) this.error = null;   // a later read's error stays
         this.startOn(ranked);
-        this.talkShown(cx);
       } catch (e) {
         const error = String(e?.message ?? e);
         // A refused CI read costs only the CI list (the token may lack Actions access and still read issues),
@@ -319,6 +317,8 @@ export default class Issues extends View {
         if ((gone && !only) || (this.ticket === ticket && list === this.shownKey())) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
+        // Whatever the list did (it failed, or a later read overtook it), the unfolded cards ↻ cleared are read now.
+        this.talkShown(cx);
         cx.notify();
       }
     });
@@ -647,7 +647,7 @@ export default class Issues extends View {
   searchGitHubFor(cx) {
     const text = this.query.value().trim();
     if (!text || this.tab === "runs" || !this.repo || !this.shown()) return;
-    const { repo, root, on, tab } = this, kind = tab === "pulls" ? "pr" : "issue", state = tab === "pulls" ? "open" : this.state;
+    const { repo, root, on, tab } = this, kind = this.itemKind(), state = tab === "pulls" ? "open" : this.state;
     const turn = ++this.searchTurn, before = this.found;
     const fielded = kind === "issue" && STATES.some(s => this.kept(repo, on, s)?.issues.some(i => i.priorityFrom === "field"));
     // The previous results stay until the new ones come.
@@ -824,7 +824,9 @@ export default class Issues extends View {
   }
 
   // A conversation is kept under its repository on its machine, and whether it is an issue's or a pull request's.
-  talkKey(i) { return `${source(this.repo, this.on, "talk")}${this.tab === "pulls" ? "pr" : "issue"}#${i.number}`; }
+  talkKey(i) { return `${source(this.repo, this.on, "talk")}${this.itemKind()}#${i.number}`; }
+  // What the cards on screen are: pull requests on the PRs tab, issues anywhere else.
+  itemKind() { return this.tab === "pulls" ? "pr" : "issue"; }
   talkFor(i) { return i && this.repo ? this.talks.get(this.talkKey(i)) : undefined; }
 
   // Read a card's conversation, unless it is read or being read for the card as it is now (its `updated`). An
@@ -834,7 +836,7 @@ export default class Issues extends View {
     if (!this.repo || !this.shown()) return;
     const key = this.talkKey(i), had = this.talks.get(key);
     if (had?.updated === i.updated && (had.loading || !had.error || !retry)) return;
-    const turn = ++this.talkTurn, { repo, root, on } = this, kind = this.tab === "pulls" ? "pr" : "issue", updated = i.updated;
+    const turn = ++this.talkTurn, { repo, root, on } = this, kind = this.itemKind(), updated = i.updated;
     this.talks.delete(key);
     this.talks.set(key, { updated, read: had?.read, loading: true, turn });
     while (this.talks.size > KEEP_TALKS) this.talks.delete(this.talks.keys().next().value);
@@ -854,7 +856,7 @@ export default class Issues extends View {
     const items = this.shownItems();
     for (const number of this.expanded) {
       const i = items.find(x => x.number === number);
-      if (i && this.talkFor(i)?.updated !== i.updated) this.talk(i, cx);
+      if (i) this.talk(i, cx);
     }
   }
 
@@ -872,8 +874,8 @@ export default class Issues extends View {
 
   // Copied to be pasted: the keyboard goes back to the pane.
   copyForAgent(i, cx) {
-    const talk = this.talkFor(i), read = talk?.read && talk.updated === i.updated ? talk.read : null;
-    cx.write_to_clipboard(forAgent(this.repo, i, this.tab === "pulls" ? "pr" : "issue", read));
+    const talk = this.talkFor(i), read = talk?.read && !talk.loading && talk.updated === i.updated ? talk.read : null;
+    cx.write_to_clipboard(forAgent(this.repo, i, this.itemKind(), read));
     if (this.handle.is_focused()) this.leave();
     const mark = this.copied = { number: i.number };   // its button says so for a moment
     cx.timer.after(1500, cx => { if (this.copied === mark) { this.copied = null; cx.notify(); } });
@@ -1002,12 +1004,12 @@ export default class Issues extends View {
   // One comment or review: who, what and when, then its text (a long one folded, `more` its key in this.more).
   // A review with no text is its header alone.
   said(e, id, more, t) {
-    const color = { approved: t.done, changes: t.blocked }[e.verdict] ?? t.muted, review = e.kind === "review";
+    const color = t[e.tone] ?? t.muted, review = e.kind === "review";
     const { short, long } = foldText(e.body.trim()), unfolded = this.more.has(more);
     return v_flex().id(`said-${id}`).gap(3).pl(8).border_l(2).border_color(review ? color : t.border)
       .child(h_flex().flex_wrap().gap(4).text_size(10.5).text_color(t.dim)
         .child(div().font_semibold().text_color(t.foreground).child(`@${e.author ?? "ghost"}`))
-        .child(div().text_color(review ? color : t.dim).child(verbOf(e)))
+        .child(div().text_color(review ? color : t.dim).child(e.verb))
         .child(div().child(`· ${ago(e.at)}`))
         .when(e.onCode > 0, el => el.child(div().id(`said-code-${id}`).cursor_pointer().text_color(t.accent).tooltip("Its comments on lines of code, on GitHub")
           .on_click((_e, cx) => this.open(e.url, cx)).child(`· ${e.onCode} on code ↗`))))

@@ -1488,12 +1488,47 @@ test("a conversation read on one machine is never shown for the same number on a
 });
 
 test("an issue and a pull request with the same number keep their own conversations", async () => {
-  const p = await open({ issues: [node(3)], pulls: [pull(3)] });
+  const same = "2026-01-03";
+  const p = await open({ issues: [node(3, { updatedAt: same })], pulls: [pull(3, { updatedAt: same })],
+    talks: { 3: conversation({ comments: [comment(1, { body: "issue says" })] }) } });
   p.panel.expand(3, p.cx); await settle();
   talkReads();
+  app.talks = { 3: conversation({ comments: [comment(1, { body: "pull request says" })], reviews: [] }) };
   p.panel.setTab("pulls", p.cx); await settle();
   p.panel.expand(3, p.cx); await settle();
   assert.equal(talkReads(), 1, "the pull request's is read, not taken from the issue's");
+  assert.deepEqual(shownTalk(p, 3).read.entries.map(e => e.body), ["pull request says"]);
+  p.panel.setTab("issues", p.cx); await settle();
+  assert.deepEqual(shownTalk(p, 3).read.entries.map(e => e.body), ["issue says"]);
+});
+
+test("Retry reads the conversation again, through the click of the drawn chip", async () => {
+  const p = await open({ issues: [node(3)], talkFails: "HTTP 502: Bad gateway" });
+  const clicks = {}, chip = p.panel.chip.bind(p.panel);
+  p.panel.chip = (id, text, color, t, o = {}) => { clicks[id] = o.click; return chip(id, text, color, t, o); };
+  p.panel.expand(3, p.cx); await settle();
+  await p.draw();
+  assert.ok(shownTalk(p, 3).error);
+  assert.equal(typeof clicks["talk-retry-issues-3"], "function");
+  app.talkFails = null; talkReads();
+  clicks["talk-retry-issues-3"](p.cx); await settle();
+  assert.equal(talkReads(), 1);
+  assert.equal(shownTalk(p, 3).error, undefined);
+});
+
+test("↻ whose list read fails still reads the unfolded conversation", async () => {
+  const p = await open({ issues: [node(3)] });
+  p.panel.expand(3, p.cx); await settle();
+  talkReads();
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => {
+    if (args.some(a => a.includes("issues(") && !a.includes("issueOrPullRequest("))) return { code: 1, stdout: "", stderr: "HTTP 502: Bad gateway" };
+    return run(cmd, args, o);
+  };
+  p.panel.refresh(p.cx, true); await settle();
+  assert.ok(p.panel.error, "the list read failed");
+  assert.equal(talkReads(), 1);
+  assert.ok(shownTalk(p, 3).read);
 });
 
 test("Copy for agent adds the conversation of an unfolded card, and says when it isn't read", async () => {
@@ -1505,4 +1540,23 @@ test("Copy for agent adds the conversation of an unfolded card, and says when it
   p.panel.copyForAgent(p.panel.pulls[0], p.cx);
   assert.match(app.copied, /@ana commented 2026-02-01:\nlooks fine/);
   assert.match(app.copied, /@bo approved 2026-02-02/);
+});
+
+test("copy for agent during a re-read says the conversation is not loaded", async () => {
+  const p = await open({ issues: [node(3)], talks: { 3: conversation({ comments: [comment(1, { body: "old" })] }) } });
+  p.panel.expand(3, p.cx); await settle();
+  assert.deepEqual(shownTalk(p, 3).read.entries.map(e => e.body), ["old"]);
+  const run = app.exec;
+  let release;
+  app.exec = async (cmd, args, o) => {
+    if (!release && args.some(a => a.includes("issueOrPullRequest("))) { const answer = run(cmd, args, o); await new Promise(r => { release = r; }); return answer; }
+    return run(cmd, args, o);
+  };
+  app.issues = [node(3, { updatedAt: "2026-03-01" })];
+  p.panel.fetched = 0; await p.tick();
+  assert.ok(shownTalk(p, 3).loading, "the second read is held open");
+  p.panel.copyForAgent(p.panel.issues[0], p.cx);
+  assert.match(app.copied, /\(conversation not loaded\)/);
+  assert.doesNotMatch(app.copied, /old/);
+  release(); await settle();
 });
