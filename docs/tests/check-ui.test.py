@@ -131,6 +131,12 @@ class CheckUi(unittest.TestCase):
         self.plant("div().text_size(20);")
         self.assertEqual([p.split(":")[0].split("/", 3)[3] for p in self.problems()], ["agent-usage/glance.js", "demo/main.js"])
 
+    def test_a_vendored_library_is_not_checked(self):
+        self.plant('div().bg("#1f1f1f").child("Best Practices");', "file-editor", "pele.js")
+        self.assertEqual(self.problems(), [])
+        self.plant('div().bg("#1f1f1f");', "file-editor")
+        self.assertEqual([p.split(":")[0].split("/", 3)[3] for p in self.problems()], ["file-editor/main.js"])
+
     def test_an_exception_allows_as_many_as_it_says(self):
         self.plant("div().text_size(9);\ndiv().text_size(9);")
         self.allow({"count": 2})

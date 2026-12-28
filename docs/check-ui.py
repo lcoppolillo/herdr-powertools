@@ -44,6 +44,10 @@ COLOR_FILES = {
 }
 NO_COLOR = "#00000000"
 
+# Libraries kept as their authors ship them, with their license beside them: no text of theirs is a
+# mod's own, so none is checked. Every other file of the mod still is.
+VENDORED = {"file-editor/pele.js"}
+
 # "Icons": the characters that are not to be icons, and what is.
 CHROME = "mods/workspace-chrome/"
 ICONS = {
@@ -309,6 +313,8 @@ def check(root=ROOT, mods=()):
     found = defaultdict(list)
     for mod in chosen:
         for path in sorted(folders[mod].glob("*.js")):
+            if f"{mod}/{path.name}" in VENDORED:
+                continue
             src, file = path.read_text(encoding="utf-8"), f"{mod}/{path.name}"
             for f in findings(src):
                 colors = COLOR_FILES.get(file, ())
