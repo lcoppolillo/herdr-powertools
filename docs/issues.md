@@ -1,6 +1,6 @@
 # Issues
 
-The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Start an agent on one, or copy it for an agent, without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes to GitHub only what you change in an unfolded issue: its priority, its labels, and its title and description.
+The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Start an agent on one, or copy it for an agent, without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes to GitHub only what you change in an unfolded issue: its priority, its labels, and its title and description. Its open pull requests are on a second tab, to read.
 
 ![The Issues panel grouped by what is ready to start and what waits, beside an agent at work](images/issues.webp)
 
@@ -31,6 +31,18 @@ The open GitHub issues of the project you are in, in the right panel: what is re
 - **Open on GitHub** shows it in the browser.
 - **Right-click an issue,** or press `M` on its row, for a menu, without unfolding it: Start, Copy for agent, Open on GitHub, Copy link, Copy number (`#12`), Edit labels… and Edit… (its title and description). The two edits unfold the issue and open its fields.
 
+## Pull requests
+
+**PRs** in the switch at the top of the panel, beside **Issues**, lists the project's open pull requests. It is read-only: nothing here writes to GitHub, and a pull request never reaches an agent (no **Start agent**, no **Copy for agent**, no right-click menu).
+
+- **Groups** are by what a pull request needs most: Checks fail, Changes requested, Checks running, Approved, Needs review, Checks pass and Open, then Drafts last, since a draft's checks are not what to look at. Empty groups are left out, and in a group the last changed comes first. There is no **Group by** here. The line above the list counts the open pull requests and how many have failing checks (`12 open PRs · 2 failing`). Up to 200 are read, the last changed first; with more it says so ("200 of 240 open PRs").
+- **A row** is one line: its number, its title and how long ago it changed, with a line under it for its state, its author, its branch and its labels.
+- **Unfold** a row to read it: who opened it, its branch and when it changed, **Open on GitHub**, the issues it closes, its checks (the first 100 of the last commit, failed ones first; click one to open it on GitHub), its description and its conversation. Under **Closes**, an issue that is in the Issues list goes to it there, and any other, or one of another repository, opens on GitHub.
+- **Its conversation** is as an issue's, with the submitted reviews among the comments: who approved, who asked for changes, who only commented. A review with no text shows only that. The comments on the code are not shown: their threads are counted, with a link to the files on GitHub.
+- **Search** matches the title, `#12`, `@author` (the one who opened it), the labels and the branch.
+- **Keys:** the ones of the list below that need no issue's text still work (arrows, Enter, Space, `/`, `O`, `R`, Escape, Tab). `G`, `S`, `C` and `M` do nothing on this tab.
+- **When it reads:** only the tab in front is read, with the same rules as the issues (below). Each tab keeps its own last repositories, so going back to one shows its list at once, and it is read again when older than a minute. Changing tab clears the search and folds what was unfolded. What was last in front is remembered.
+
 ## Start an agent on an issue
 
 **Start agent** in an unfolded issue, `S` on its row, or **Start** in its right-click menu starts an agent with the issue as its first message: its title, its address and its description.
@@ -58,7 +70,7 @@ A change shows at once, and the panel then reads GitHub again. Nothing else is w
 
 ## Keys
 
-With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
+With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the **Issues | PRs** switch, the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
 
 | Key | |
 |---|---|
@@ -80,7 +92,7 @@ While it is on screen and Herdr is the active app: every five minutes, when you 
 
 After changing a project's remote, refresh once from any folder in the checkout. This updates all its folders on that machine. Until then the panel keeps reading the old repository.
 
-Up to 500 open issues are read, the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500. That line also counts the issues in progress, the blocked ones and, in a repository with priority labels, the ones without a priority.
+On the Issues tab up to 500 open issues are read, the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500. That line also counts the issues in progress, the blocked ones and, in a repository with priority labels, the ones without a priority.
 
 To do without it, turn **Issues** off in [Power Tools Settings → Features](powertools-settings.md).
 
