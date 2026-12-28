@@ -1,6 +1,6 @@
 # Issues
 
-The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Start an agent on one, or copy it for an agent, without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes to GitHub only what you change in an unfolded issue: its priority, its labels, and its title and description. Its open pull requests are on a second tab, to read.
+The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Start an agent on one, or copy it for an agent, without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes to GitHub only what you change in an unfolded issue: its priority, its labels, and its title and description. Its open pull requests and its latest workflow runs are on two more tabs, to read.
 
 ![The Issues panel grouped by what is ready to start and what waits, beside an agent at work](images/issues.webp)
 
@@ -43,6 +43,17 @@ The open GitHub issues of the project you are in, in the right panel: what is re
 - **Keys:** the ones of the list below that need no issue's text still work (arrows, Enter, Space, `/`, `O`, `R`, Escape, Tab). `G`, `S`, `C` and `M` do nothing on this tab.
 - **When it reads:** only the tab in front is read, with the same rules as the issues (below). Each tab keeps its own last repositories, so going back to one shows its list at once, and it is read again when older than a minute. Changing tab clears the search and folds what was unfolded. What was last in front is remembered.
 
+## CI
+
+**CI** in the switch, after **PRs**, shows the latest runs of the project's GitHub Actions workflows, as a board. It is read-only and only for GitHub: nothing here writes, and a run never reaches an agent (no **Start agent**, no **Copy for agent**, no right-click menu).
+
+- **A row** is one workflow on one branch: a mark for its last run (a cross, a check, a dot while it runs or a dash for the rest), the workflow's name, and under it the branch, the event that started it and how long ago. The runs of a pull request have rows of their own, shown by its number (`#12`), apart from the branch of the same name.
+- **Groups** are by the state of each row's last run: Failing, Running, Passed and Other, then Pull requests, which starts folded. Empty groups are left out and in a group the newest comes first. There is no **Group by** here. The line above the list counts the workflows and how many are failing and running (`6 workflows · 1 failing · 2 running`, leaving out what is in Pull requests). The last 100 runs are read: with more, it says so ("last 100 of 340 runs"), and an older workflow may have no row.
+- **Unfold** a row to read it: **Show failed jobs…** (only when the last run failed), **Open on GitHub**, and the runs before the last one on that branch, each with its event and age. Click one to open it on GitHub. **Show failed jobs…** opens the Git panel's window of the failed jobs and their logs, when the Git panel is installed. Otherwise, or when the run is not of the shown repository, it opens the run on GitHub.
+- **Search** matches the workflow, the branch and the event, all the words typed. `#12` is the pull request 12.
+- **Keys:** arrows, Enter, Space, `/`, `R`, Escape and Tab work as in the lists above, and `O` opens the last run on GitHub. `G`, `S`, `C` and `M` do nothing on this tab.
+- **When it reads:** as the pull requests do: only the tab in front, while the panel is on screen, kept per repository and read again when older than a minute.
+
 ## Start an agent on an issue
 
 **Start agent** in an unfolded issue, `S` on its row, or **Start** in its right-click menu starts an agent with the issue as its first message: its title, its address and its description.
@@ -70,7 +81,7 @@ A change shows at once, and the panel then reads GitHub again. Nothing else is w
 
 ## Keys
 
-With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the **Issues | PRs** switch, the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
+With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the **Issues | PRs | CI** switch, the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
 
 | Key | |
 |---|---|
