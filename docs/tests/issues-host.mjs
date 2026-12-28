@@ -83,6 +83,12 @@ export const node = (number, { title = `t${number}`, names = [], ...more } = {})
   createdAt: "2026-01-01", updatedAt: `2026-01-0${number}`, comments: { totalCount: 0 }, assignees: { nodes: [] },
   labels: { nodes: names.map(name => ({ name, color: "000000" })) }, blockedBy: { nodes: [] }, blocking: { nodes: [] }, ...more });
 
+// An issue's conversation as GitHub answers `issue(number:N)`: its last comments, and how many it has
+// (what is listed, unless said).
+export const comment = (day, { author = "ana", body = `c${day}`, hidden = false } = {}) => ({ author: author && { login: author }, body,
+  createdAt: `2026-02-${String(day).padStart(2, "0")}T10:00:00Z`, url: `https://x/c${day}`, isMinimized: hidden });
+export const conversation = ({ comments = [], total = comments.length, url = "https://x/1" } = {}) => ({ url, comments: { totalCount: total, nodes: comments } });
+
 // A panel in a fresh window, whose folder `/a` is the repository `me/a` (on `app.host`), on this computer
 // unless `app.machine` names another. `app.agents` is what the machine's agents are said to be, and
 // `app.asked` the machines asked for them. `app.platform` is this computer's system, and `app.uname`
@@ -94,9 +100,13 @@ export async function open({ kept = {}, ...state } = {}) {
   Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, visible: true, active: true, layout: tree(), refs: "1", issues: [], labels: ["P1"], shared: {},
     commands: [], calls: [], texts: null, total: null, more: false, bars: 0, panes: [], pane: null, copied: undefined, focus: null, programs: [], urls: [], sleeping: null, drawn: null, built: null, presses: null, actions: null, command: null, keymap: [], bound: [],
     agents: [{ key: "claude", name: "Claude Code", run: ["claude"], installed: true }, { key: "agy", name: "Antigravity", run: ["agy"], installed: true }, { key: "codex", name: "Codex", run: ["codex"], installed: false }],
-    asked: [], agentsError: null, props: null, platform: "macos", uname: "Linux" }, state);
+    asked: [], agentsError: null, props: null, platform: "macos", uname: "Linux", talks: {}, talkFails: null }, state);
   app.exec = async (cmd, args, { cwd, on } = {}) => {
     app.programs.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
+    // A conversation: `app.talks` by number (an issue with none when not there, no issue when null); `app.talkFails` is gh's error, when set.
+    const asked = /issue\(number:(\d+)\)/.exec(args.find(a => a.startsWith("query=")) ?? "");
+    if (asked) return app.talkFails ? { code: 1, stdout: "", stderr: app.talkFails }
+      : { code: 0, stdout: JSON.stringify({ data: { repository: { issue: asked[1] in app.talks ? app.talks[asked[1]] : conversation() } } }), stderr: "" };
     // What a machine's system says it is: `app.uname`, or no such program when that is null.
     if (cmd === "uname") { if (app.uname === null) throw new Error("uname: no such program"); return { code: 0, stdout: `${app.uname}\n`, stderr: "" }; }
     // The repository's labels, which an unfolded card reads, are one JSON object a line.

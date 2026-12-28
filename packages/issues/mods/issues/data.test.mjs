@@ -346,3 +346,61 @@ test("a title and body are saved only over what editing started from", async () 
   await assert.rejects(editIssue("me/a", 7, { title: "New", body: "" }, { title: "Old", body: "" }, "/a", null), /changed on GitHub/);
   assert.deepEqual(writes, []);
 });
+
+// ---- An issue's conversation (read only, never for an agent) ----
+
+// gh as GitHub answers the conversation query: `issue` is what it says the issue is (undefined: gh fails with `fails`).
+const { comment, conversation } = await import("../../../../docs/tests/issues-host.mjs");
+const answering = (issue, fails = "") => {
+  app.calls = [];
+  app.exec = async (cmd, args, { cwd, on } = {}) => {
+    app.calls.push(Object.assign([cmd, ...args], { cwd, on }));
+    return issue === undefined ? { code: 1, stdout: "", stderr: fails } : { code: 0, stdout: JSON.stringify({ data: { repository: { issue } } }), stderr: "" };
+  };
+};
+
+test("fetchConversation is one gh api graphql read with the number written into the query", async () => {
+  answering(conversation({ comments: [comment(1)] }));
+  await data.fetchConversation("me/a", "/a", "vps", 7);
+  assert.equal(app.calls.length, 1);
+  const [[cmd, ...args]] = app.calls;
+  assert.equal(cmd, "gh");
+  assert.deepEqual(args.slice(0, 4), ["api", "graphql", "--hostname", "github.com"]);
+  assert.deepEqual(args.filter((_, k) => k >= 4 && k % 2 === 0), ["-f", "-f", "-f"]);
+  assert.match(args.find(a => a.startsWith("query=")), /issue\(number:7\)\{url comments\(last:30\)/);
+  assert.deepEqual(args.filter(a => /^(owner|name)=/.test(a)), ["owner=me", "name=a"]);
+  assert.equal(app.calls[0].on, "vps");
+});
+
+test("fetchConversation refuses a number that isn't a positive whole one, and runs nothing", async () => {
+  answering(conversation());
+  for (const bad of [0, -1, 1.5, "7", NaN]) await assert.rejects(data.fetchConversation("me/a", "/a", null, bad), /bad number/, String(bad));
+  assert.equal(app.calls.length, 0);
+});
+
+test("an issue's comments oldest first, the hidden ones left out and counted, and the earlier ones counted", async () => {
+  answering(conversation({ comments: [comment(5, { body: "last" }), comment(2, { body: "first", author: null }), comment(4, { hidden: true })], total: 35, url: "https://x/3" }));
+  const read = await data.fetchConversation("me/a", "/a", null, 3);
+  assert.deepEqual(read.entries.map(e => [e.author, e.body]), [[null, "first"], ["ana", "last"]]);
+  assert.equal(read.entries[0].at, Date.parse("2026-02-02T10:00:00Z"));
+  assert.equal(read.hidden, 1);
+  assert.equal(read.earlier, 32);
+  assert.equal(read.url, "https://x/3");
+});
+
+test("fetchConversation throws gh's error, and when GitHub answers no issue", async () => {
+  answering(undefined, "HTTP 502");
+  await assert.rejects(data.fetchConversation("me/a", "/a", null, 1), /HTTP 502/);
+  answering(null);
+  await assert.rejects(data.fetchConversation("me/a", "/a", null, 1), /GitHub returned no conversation/);
+});
+
+test("foldText cuts a long body at a line, and closes a code block it cuts open", () => {
+  assert.deepEqual(data.foldText("a\nb"), { short: "a\nb", long: false });
+  const nine = Array.from({ length: 9 }, (_, k) => `l${k}`).join("\n");
+  assert.deepEqual(data.foldText(nine), { short: "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7", long: true });
+  const code = ["x", "```js", "1", "2", "3", "4", "5", "6", "7", "```"].join("\n");
+  assert.equal(data.foldText(code).short, "x\n```js\n1\n2\n3\n4\n5\n6\n```");
+  const wide = `${"a".repeat(500)}\n${"b".repeat(500)}`;
+  assert.deepEqual(data.foldText(wide), { short: "a".repeat(500), long: true });
+});

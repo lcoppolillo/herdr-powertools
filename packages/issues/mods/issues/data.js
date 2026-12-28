@@ -596,6 +596,45 @@ export const START_TEXT = 6000, COPY_TEXT = 20000;
 // Windows says MINGW64_NT…, which is not one of them.
 export const UNIX = /^(Linux|Darwin|FreeBSD|OpenBSD|NetBSD|DragonFly|SunOS)$/;
 
+// ---- The conversation of one issue: shown in its card, never put in an agent's text ----
+
+const TALK_LAST = 30;
+// The number is written into the query, checked first: `-f number=` sends it as a string, which an Int
+// argument refuses, and `-F` would send other values typed too.
+const talkQuery = number => `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issue(number:${number}){url comments(last:${TALK_LAST}){totalCount nodes{author{login} body createdAt url isMinimized}}}}}`;
+
+// Comments oldest first, the hidden ones (minimized) left out.
+export function timeline(comments) {
+  return comments.filter(n => !n.isMinimized)
+    .map(n => ({ at: Date.parse(n.createdAt), author: n.author?.login ?? null, body: n.body ?? "", url: n.url }))
+    .sort((a, b) => a.at - b.at);
+}
+
+// The last 30 comments of an issue, in one query. `hidden`: minimized among those read; `earlier`: the
+// ones before them, not read.
+export async function fetchConversation(repo, root, on, number) {
+  if (!Number.isInteger(number) || number <= 0) throw new Error("bad number");
+  const { owner, name, host } = parts(repo);
+  const r = await exec("gh", ["api", "graphql", "--hostname", host, "-f", `query=${talkQuery(number)}`, "-f", `owner=${owner}`, "-f", `name=${name}`], { cwd: root, on, timeout: TIMEOUT });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+  const n = JSON.parse(r.stdout)?.data?.repository?.issue;
+  if (!n) throw new Error("GitHub returned no conversation");
+  const nodes = n.comments?.nodes ?? [];
+  return { entries: timeline(nodes), hidden: nodes.filter(c => c.isMinimized).length, earlier: Math.max(0, (n.comments?.totalCount ?? 0) - nodes.length), url: n.url };
+}
+
+// A long comment (over 8 lines or 800 characters) as its first part, cut at a line, with a code block
+// it cuts open closed again.
+export function foldText(body) {
+  const LINES = 8, CHARS = 800;
+  const lines = body.split("\n");
+  if (lines.length <= LINES && body.length <= CHARS) return { short: body, long: false };
+  let short = lines.slice(0, LINES).join("\n");
+  if (short.length > CHARS) { const cut = short.lastIndexOf("\n", CHARS); short = short.slice(0, cut > 0 ? cut : CHARS); }
+  if ((short.match(/^\s*```/gm) ?? []).length % 2) short += "\n```";
+  return { short, long: true };
+}
+
 // The branch of a worktree made for an issue: `issue-12-fix-the-clock`, the title's words cut at
 // a word after 40 characters. A title without Latin letters or digits gives `issue-12`.
 export function branchFor(i) {

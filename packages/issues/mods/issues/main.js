@@ -21,7 +21,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify } from "herdr";
-import { repoOf, fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
+import { repoOf, fetchIssues, fetchConversation, foldText, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, addListed, addPriority, removeLabel, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
 import Menu, { token, waiting, take } from "./menu.js";
@@ -35,6 +35,7 @@ const KEEP_REPOS = 6;          // repositories whose issues are kept between swi
 const KEEP_PLACES = 60;        // folders whose repository is remembered
 const KEEP_REFS = 20;          // checkouts whose branches are remembered, to see them move
 const KEEP_VIEWS = 60;         // repositories whose chosen view is remembered
+const KEEP_TALKS = 100;        // conversations kept in memory (never in the store)
 const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept issues may take (the store refuses a value over 1 MiB)
 const CAPTION = 46;            // width of "Priority" and "Labels" in a card, so that what follows them lines up
 const AGE = 24;                // width of a row's age ("13h", "3mo"), so that every title ends at the same place
@@ -160,6 +161,9 @@ export default class Issues extends View {
     // `error`: what failed. `none`: why there is no repository when nothing did ("No folder").
     this.loading = false; this.error = null; this.none = null; this.fetched = 0; this.flash = null; this.copied = null;
     this.expanded = new Set();
+    // Unfolded issues' conversations, in memory only (never in the store), by id(): { updated, read?, error?,
+    // loading, turn }, each good for the issue's `updated` it was read for. `more`: comments unfolded with Show more.
+    this.talks = new Map(); this.more = new Set(); this.talkTurn = 0;
     // Writes to GitHub: an issue being saved (`id()` → "priority" | "labels" | "edit"), kept
     // across repositories so coming back can't start a second one; the last failure per issue of
     // the shown repository; and the issues whose title and
@@ -253,6 +257,7 @@ export default class Issues extends View {
     if (JSON.stringify(this.where()) !== this.key) return this.refresh(cx);
     if (this.owed || Date.now() - this.fetched > EVERY) this.refresh(cx);
     if (this.labelsOwed && this.repo) { this.labelsOwed = false; if (this.expanded.size) this.loadLabels(cx); }
+    this.talkShown(cx);
     this.checkRefs(cx);
   }
 
@@ -314,6 +319,8 @@ export default class Issues extends View {
     const go = () => enabled() && (force || this.shown());
     const stop = () => { if (this.ticket === ticket) { this.owed = true; this.wasShown = false; } };
     this.owed = false;
+    // ↻ reads the unfolded issues' conversations again too, once the list read ends (a read under way is dropped).
+    if (force) this.talks.clear();
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
       let root = place?.root, repo = place?.repo;
@@ -370,6 +377,8 @@ export default class Issues extends View {
         if (gone || this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
+        // Whatever the list did (it failed, or a later read overtook it): unfolded issues that moved, or that ↻ cleared.
+        this.talkShown(cx);
         cx.notify();
       }
     });
@@ -643,7 +652,12 @@ export default class Issues extends View {
 
   expand(number, cx) {
     if (this.expanded.has(number)) { this.expanded.delete(number); this.stopAsking(number); this.stopStarting(number); } else this.expanded.add(number);
-    if (this.expanded.has(number)) this.loadLabels(cx);   // which priority labels the repository has
+    if (this.expanded.has(number)) {
+      this.loadLabels(cx);   // which priority labels the repository has
+      // Unfolded again after an error: try again.
+      const i = this.issues.find(x => x.number === number);
+      if (i) this.talk(i, cx, true);
+    }
     cx.notify();
   }
 
@@ -652,6 +666,38 @@ export default class Issues extends View {
   reread(cx) {
     this.ticket = null; this.loading = false;
     this.refresh(cx);
+  }
+
+  talkFor(i) { return i && this.repo ? this.talks.get(this.id(i.number)) : undefined; }
+
+  // Read an issue's conversation, unless it is read or being read for the issue as it is now (its
+  // `updated`). An error is read again only when asked (`retry`: unfolded again, Retry). Only while
+  // shown, like every read: one unfolded out of sight is read once the panel shows (talkShown).
+  talk(i, cx, retry = false) {
+    if (!this.repo || !this.shown()) return;
+    const key = this.id(i.number), had = this.talks.get(key);
+    if (had?.updated === i.updated && (had.loading || !had.error || !retry)) return;
+    const turn = ++this.talkTurn, { repo, root, on } = this, updated = i.updated;
+    this.talks.delete(key);
+    this.talks.set(key, { updated, read: had?.read, loading: true, turn });
+    while (this.talks.size > KEEP_TALKS) this.talks.delete(this.talks.keys().next().value);
+    cx.spawn(async cx => {
+      let read = null, error = null;
+      try { read = await fetchConversation(repo, root, on, i.number); } catch (e) { error = String(e?.message ?? e); }
+      // ↻ or a later read came meanwhile: this one is older than what they bring.
+      if (this.talks.get(key)?.turn !== turn) return;
+      this.talks.set(key, error ? { updated, error, loading: false, turn } : { updated, read, loading: false, turn });
+      cx.notify();
+    });
+  }
+
+  // The unfolded issues whose conversation isn't read for them as they are now (new, or `updated` moved).
+  talkShown(cx) {
+    if (!this.shown()) return;
+    for (const number of this.expanded) {
+      const i = this.issues.find(x => x.number === number);
+      if (i) this.talk(i, cx);
+    }
   }
 
   // An issue of a repository on a machine, as `saving` knows it.
@@ -1325,7 +1371,40 @@ export default class Issues extends View {
         .child(this.button(t, `save-${i.number}`, saving === "edit" ? "Saving…" : "Save", cx => this.save(i.number, cx),
           { kind: "primary", tip: `Save the title and description to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, still: saving === "edit", off: Boolean(saving) && saving !== "edit" }))
         .child(this.button(t, `cancel-${i.number}`, "Cancel", () => { this.closeEditing(i.number); this.failed.delete(i.number); },
-          { tip: "Drop the changes", off: Boolean(saving) }))));
+          { tip: "Drop the changes", off: Boolean(saving) }))))
+      .child(this.conversation(i, t));
+  }
+
+  // Under the description: its comments, oldest first. Shown only: an agent never gets them (forAgent).
+  conversation(i, t) {
+    const talk = this.talkFor(i), read = talk?.read, id = i.number;
+    const box = () => v_flex().gap(8).pt(6).border_t(1).border_color(t.border);
+    if (talk?.error) return box().gap(4)
+      .child(this.note(t, `Couldn't read the conversation: ${talk.error}`, true))
+      .child(h_flex().child(this.chip(`talk-retry-${id}`, "Retry", t.accent, t, { strong: true, tip: "Read the conversation again", click: cx => this.talk(i, cx, true) })));
+    if (!read) return box().child(this.note(t, "Loading the conversation…"));
+    const notes = [read.hidden ? `${read.hidden} hidden` : null, read.earlier ? `${read.earlier} earlier` : null].filter(Boolean);
+    return box()
+      .child(h_flex().gap(6).items_center()
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child(`Conversation · ${read.entries.length}`))
+        .when(Boolean(talk.loading), el => el.child(svg("mods/workspace-chrome/spinner.svg").size(10).spin(900).text_color(t.dim))))
+      .when(notes.length > 0, el => el.child(h_flex().child(C.link(t, `talk-gh-${id}`, `${notes.join(" · ")} · Open on GitHub ↗`, cx => this.open(read.url, cx),
+        { tip: "The hidden and the earlier comments are on GitHub" }))))
+      .when(read.entries.length === 0 && notes.length === 0, el => el.child(this.note(t, "No comments yet")))
+      .children(read.entries.map((e, k) => this.said(e, `${id}-${k}`, `${this.id(id)} ${e.url}`, t)));
+  }
+
+  // One comment: who and when, then its text (a long one folded; `more` is its key in this.more).
+  said(e, id, more, t) {
+    const { short, long } = foldText(e.body.trim()), unfolded = this.more.has(more);
+    return v_flex().id(`said-${id}`).gap(3).pl(8).border_l(2).border_color(t.border)
+      .child(h_flex().flex_wrap().gap(4).text_size(10.5).text_color(t.dim)
+        .child(div().font_semibold().text_color(t.foreground).child(`@${e.author ?? "ghost"}`))
+        .child(div().child(`commented · ${ago(e.at)}`)))
+      .when(Boolean(short), el => el.child(div().text_size(12).whitespace_normal()
+        .child(TextView.markdown(`said-md-${id}`, unfolded ? e.body.trim() : short).selectable(true).on_link_click((url, cx) => this.open(url, cx)))))
+      .when(long, el => el.child(h_flex().child(this.chip(`said-more-${id}`, unfolded ? "Show less" : "Show more", t.accent, t,
+        { click: cx => { if (this.more.has(more)) this.more.delete(more); else this.more.add(more); cx.notify(); } }))));
   }
 
   // Only its buttons answer it: the Enter that asked, pressed twice, must not also say yes.

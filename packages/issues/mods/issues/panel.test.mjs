@@ -2,7 +2,7 @@
 // When the panel reads, what it remembers, and its keys. The stand-ins are in docs/tests/issues-host.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { app, data, menu, node, open, related, settle, stored, tree } from "../../../../docs/tests/issues-host.mjs";
+import { app, comment, conversation, data, menu, node, open, related, settle, stored, tree } from "../../../../docs/tests/issues-host.mjs";
 import { functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 
 const { NONE } = data;
@@ -756,7 +756,8 @@ test("a write shows at once, and what is kept of the repository stays as it was 
   // GitHub is slow to answer the read that follows the write.
   const write = app.exec;
   let held = 0;
-  app.exec = (cmd, args, o) => args[1] === "graphql" ? (held++, new Promise(() => {})) : write(cmd, args, o);
+  // The list's reads only: unfolding also reads the issue's conversation, which answers.
+  app.exec = (cmd, args, o) => args[1] === "graphql" && !args.some(a => a.includes("issue(number:")) ? (held++, new Promise(() => {})) : write(cmd, args, o);
   panel.expand(1, cx);
   panel.toggleLabel(issue(), { name: "P1", color: "#000000" }, cx);
   await settle();
@@ -1555,4 +1556,104 @@ test("pinned by props.root, it reads with the layout block hidden, and not with 
   app.visible = true;
   await q.draw();
   assert.equal(reads(q.ran()), 1, "then it reads");
+});
+
+// ---- The conversation of an unfolded issue ----
+
+// The conversation reads run since last asked (gh api graphql with `issue(number:N)`), by number.
+const talked = () => app.calls.splice(0).map(a => /issue\(number:(\d+)\)/.exec(a.find(x => x.startsWith("query=")) ?? "")?.[1]).filter(Boolean).map(Number);
+const shows = async p => { app.texts = []; await p.draw(); const t = app.texts.join("\n"); app.texts = null; return t; };
+
+test("unfolding an issue reads its conversation once; folding and unfolding it again reads nothing", async () => {
+  const p = await open({ issues: [node(1), node(2)], talks: { 1: conversation({ comments: [comment(3, { body: "said once" })] }) } });
+  await p.draw(); app.calls = [];
+  p.panel.expand(1, p.cx); await settle();
+  assert.deepEqual(talked(), [1]);
+  assert.match(await shows(p), /Conversation · 1/);
+  p.panel.expand(1, p.cx); p.panel.expand(1, p.cx); await settle(); await p.draw();
+  assert.deepEqual(talked(), []);
+});
+
+test("a list read that moves an unfolded issue's time reads its conversation again, and a folded one's not", async () => {
+  const p = await open({ issues: [node(1), node(2)] });
+  await p.draw();
+  p.panel.expand(1, p.cx); p.panel.expand(2, p.cx); p.panel.expand(2, p.cx); await settle(); app.calls = [];
+  app.issues = [node(1, { updatedAt: "2026-03-01" }), node(2, { updatedAt: "2026-03-01" })];
+  p.panel.refresh(p.cx, false); p.panel.reread(p.cx); await settle(); await p.draw();
+  assert.deepEqual(talked(), [1]);
+});
+
+test("out of sight, unfolding an issue reads no conversation; once shown it reads", async () => {
+  const p = await open({ issues: [node(1)] });
+  await p.draw();
+  app.visible = false; app.calls = [];
+  p.panel.expand(1, p.cx); await settle(); await p.draw();
+  assert.deepEqual(talked(), []);
+  app.visible = true; await p.draw();
+  assert.deepEqual(talked(), [1]);
+});
+
+test("a failed conversation read stays in its card with Retry, leaves the list alone, and Retry reads again", async () => {
+  const p = await open({ issues: [node(1)], talkFails: "HTTP 502" });
+  await p.draw(); app.calls = [];
+  p.panel.expand(1, p.cx); await settle();
+  assert.match(await shows(p), /Couldn't read the conversation: HTTP 502/);
+  assert.equal(p.panel.error, null);
+  assert.deepEqual(p.panel.issues.map(i => i.number), [1]);
+  p.panel.talk(p.panel.issues[0], p.cx); await settle();
+  assert.deepEqual(talked(), [1], "an error is read again only when asked");
+  app.talkFails = null; app.talks = { 1: conversation({ comments: [comment(4, { body: "back" })] }) };
+  await click(p, "talk-retry-1");
+  assert.deepEqual(talked(), [1]);
+  assert.match(await shows(p), /Conversation · 1/);
+});
+
+test("a conversation read that ↻ overtook is dropped, and ↻ whose list read fails still reads it again", async () => {
+  const p = await open({ issues: [node(1)], talks: { 1: conversation({ comments: [comment(1, { body: "old" })] }) } });
+  await p.draw();
+  let release;
+  app.sleeping = null;
+  const exec = app.exec;
+  // The first conversation read is answered now, and its answer held until released.
+  app.exec = async (cmd, args, o) => { const r = await exec(cmd, args, o); if (args.some(a => a.includes("issue(number:")) && !release) await new Promise(go => { release = go; }); return r; };
+  p.panel.expand(1, p.cx); await settle();
+  app.talks = { 1: conversation({ comments: [comment(2, { body: "new" })] }) };
+  app.exec = exec;
+  p.panel.refresh(p.cx, true); await settle();
+  release(); await settle();
+  assert.deepEqual(p.panel.talks.get(p.panel.id(1)).read.entries.map(e => e.body), ["new"]);
+  app.calls = [];
+  app.exec = async (cmd, args, o) => args.some(a => a.includes("issues(first")) ? { code: 1, stdout: "", stderr: "HTTP 500" } : exec(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.deepEqual(talked(), [1]);
+});
+
+test("a conversation read on one machine is never shown for the same number on another", async () => {
+  const p = await open({ issues: [node(1)], talks: { 1: conversation({ comments: [comment(1, { body: "here" })] }) } });
+  await p.draw();
+  p.panel.expand(1, p.cx); await settle();
+  const here = p.panel.talkFor(p.panel.issues[0]);
+  assert.ok(here?.read);
+  p.panel.show("me/a", "/a", "vps");
+  assert.equal(p.panel.talkFor({ number: 1, updated: here.updated }), undefined);
+});
+
+test("Copy for agent stays the issue alone, with its conversation read", async () => {
+  const p = await open({ issues: [node(1, { authorAssociation: "OWNER", body: "the body" })], talks: { 1: conversation({ comments: [comment(1, { body: "a comment" })] }) } });
+  await p.draw();
+  p.panel.expand(1, p.cx); await settle();
+  assert.ok(p.panel.talkFor(p.panel.issues[0])?.read);
+  const i = p.panel.issues[0];
+  p.panel.copyForAgent(i, p.cx);
+  assert.equal(app.copied, data.forAgent("me/a", i));
+  assert.doesNotMatch(app.copied, /a comment/);
+});
+
+test("a conversation is never kept on disk", async () => {
+  const p = await open({ issues: [node(1)], talks: { 1: conversation({ comments: [comment(1, { body: "only-in-memory" })] }) } });
+  await p.draw();
+  p.panel.expand(1, p.cx); await settle();
+  p.panel.refresh(p.cx, true); await settle(); await p.draw();
+  assert.ok(p.panel.talkFor(p.panel.issues[0])?.read);
+  assert.ok([...stored.data.values()].every(v => !v.includes("only-in-memory")));
 });
