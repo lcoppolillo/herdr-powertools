@@ -11,7 +11,7 @@
 // the key again replaces it. The ids of the open ones are kept in shared `pop-out.windows`, by key,
 // so the same command closes a window it opened. A layout switch closes windows without telling:
 // a stale id there costs one press that closes nothing.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, closeOverlay, focused, layout, nextCommand, notify, openOverlay, panes, props, setShared, shared, spaces, theme } from "herdr";
 import * as T from "./targets.js";
@@ -84,6 +84,6 @@ export default class PopOut extends View {
         .tooltip("Close")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click(() => { if (!close(key) && this.own) closeOverlay(this.own); })
-        .child("✕"));
+        .child(svg("mods/workspace-chrome/x.svg").size(12)));
   }
 }
