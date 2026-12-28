@@ -1764,6 +1764,43 @@ test("a pull requests read that ends after switching to Issues is kept and shown
   assert.deepEqual([p.panel.pulls.map(x => x.number), p.ran()], [[7], []], "shown at once, and read no more");
 });
 
+test("switching tab while the repository is looked up reads the tab in front", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7)] });
+  const run = app.exec;
+  let release;
+  app.calls = [];
+  app.exec = (cmd, args, o) => args[0] === "rev-parse" && o.cwd === "/b" ? new Promise(done => { release = () => done(run(cmd, args, o)); }) : run(cmd, args, o);
+  app.folder = "/b"; await p.draw();
+  assert.ok(release, "the lookup is held");
+  p.ran();
+  p.panel.setTab("pulls", p.cx); await settle();
+  release(); await settle();
+  const ran = app.calls.filter(a => a[1] === "graphql").map(a => (a.find(x => x.startsWith("query=")) ?? "").includes("pullRequests(") ? "pulls" : "issues");
+  assert.deepEqual([ran.filter(r => r === "pulls").length, ran.filter(r => r === "issues").length], [1, 0], "one PRs read, no issues read for that turn");
+  assert.deepEqual([p.panel.repo, p.panel.pulls.map(x => x.number), p.panel.loading], ["me/b", [7], false]);
+});
+
+test("a refused repository lookup drops both kept lists", async () => {
+  const p = await open({ issues: [node(1)], pulls: [pull(7)] });
+  p.panel.setTab("pulls", p.cx); await settle();
+  assert.deepEqual([keys("cache"), keys("pulls")], [[source("me/a")], [source("me/a")]]);
+  const run = app.exec;
+  app.exec = async (cmd, args, o) => args[0] === "repo" ? { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a Repository with the name 'me/a'. (repository)" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.deepEqual([keys("cache"), keys("pulls"), p.panel.pulls.length], [[], [], 0]);
+});
+
+test("one repository over the budget keeps nothing", async () => {
+  const p = await open();
+  const thrown = [], set = stored.setItem;
+  stored.setItem = function (k, v) { try { return set.call(this, k, v); } catch (e) { thrown.push(k); throw e; } };
+  try {
+    // Quotes are 2 bytes as text and 4 encoded again: this one list is over 900 KiB on its own.
+    p.panel.keepPulls("only", [{ number: 1, body: '"'.repeat(250000) }], 0, 1);
+  } finally { stored.setItem = set; }
+  assert.deepEqual([stored.getItem("pulls"), thrown], ["[]", []]);
+});
+
 test("the tab saved is one of the tabs", async () => {
   for (const [saved, want] of [["pulls", "pulls"], ["issues", "issues"], ["runs", "issues"], ["nope", "issues"], [7, "issues"]]) {
     const p = await open({ kept: { tab: saved } });

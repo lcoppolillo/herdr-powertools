@@ -340,7 +340,8 @@ export default class Issues extends View {
     const place = force ? null : this.places[key];
     if (moved) this.show(place?.repo ?? null, place?.root ?? null, on);
     if (moved && place && Date.now() - this.fetched < FRESH) { this.ticket = null; this.loading = false; cx.notify(); return; }
-    const ticket = this.ticket = {}, turn = ++this.turn, tab = this.tab;
+    let tab = this.tab;
+    const ticket = this.ticket = {}, turn = ++this.turn;
     // Asked before each program: once the panel is out of sight a read goes no further, and is owed
     // for when it shows again. One asked for by hand is finished, unless Issues is turned off.
     const go = () => enabled() && (force || this.shown());
@@ -373,7 +374,7 @@ export default class Issues extends View {
               }
             }
             if (!found.repo) {
-              if (was && isDenied(found.error ?? "")) this.drop(source(was, on), turn);
+              if (was && isDenied(found.error ?? "")) for (const list of TABS) this.drop(source(was, on), turn, list);
               this.forget(key); this.show(null, root, on);
               this.error = /no git remotes/i.test(found.error ?? "") ? "This Git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
               return;
@@ -385,6 +386,8 @@ export default class Issues extends View {
           if (repo !== this.repo) this.show(repo, root, on); else this.root = root;
         }
         if (!go()) return stop();
+        // The person may have switched tab while the repository was looked up: read the one in front.
+        tab = this.tab;
         const read = await (tab === "pulls" ? fetchPulls : fetchIssues)(repo, root, on, go), fetched = Date.now();
         if (!read) return stop();
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
