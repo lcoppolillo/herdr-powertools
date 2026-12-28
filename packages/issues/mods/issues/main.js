@@ -143,6 +143,10 @@ export default class Issues extends View {
   init(_props, cx) {
     // Opened by itself as a popup: an issue's right-click menu (menu.js). It reads nothing and keeps nothing.
     if (props()?.menu) { this.other = new Menu(); this.other.init(cx); this.refocus = props().refocus === true; return; }
+    // Props { root, on } pin the folder shown, whatever has the focus: for a window (pop-out). Read
+    // here and kept: after an `await`, `props()` may answer for another copy, the one that drew last.
+    const p = props();
+    this.pin = typeof p?.root === "string" ? { cwd: p.root, on: p.on ?? null } : null;
     // This panel's name for what its menu asks of it (`act`).
     this.panelId = token();
     // Repository → the view chosen for it. `view` is the shown repository's (null: none chosen), and
@@ -233,16 +237,20 @@ export default class Issues extends View {
     cx.notify();
   }
 
-  // Turned on, on screen, and Herdr the active app.
+  // The folder and machine shown: the pinned ones, else those of the focused terminal.
+  where() { return this.pin ?? location(); }
+
+  // Turned on, on screen, and Herdr the active app. A window pinned to a folder is on screen as long
+  // as it is open: its block is in no layout.
   shown() {
-    return enabled() && window()?.visible !== false && window()?.active !== false && shownInLayout(layout()) !== false;
+    return enabled() && window()?.visible !== false && window()?.active !== false && (Boolean(this.pin) || shownInLayout(layout()) !== false);
   }
 
   // Otherwise the panel runs nothing, not even for a new folder; `render` calls this once it is again.
   due(cx) {
     this.wasShown = this.shown();
     if (!this.wasShown) return this.peek(cx);
-    if (JSON.stringify(location()) !== this.key) return this.refresh(cx);
+    if (JSON.stringify(this.where()) !== this.key) return this.refresh(cx);
     if (this.owed || Date.now() - this.fetched > EVERY) this.refresh(cx);
     if (this.labelsOwed && this.repo) { this.labelsOwed = false; if (this.expanded.size) this.loadLabels(cx); }
     this.checkRefs(cx);
@@ -253,7 +261,7 @@ export default class Issues extends View {
   // shows meanwhile. The folder isn't noted as looked at, so it is read once the panel may.
   peek(cx) {
     if (this.key !== null || this.repo || !enabled()) return;
-    const { cwd, on } = location(), place = this.places[JSON.stringify({ cwd, on })];
+    const { cwd, on } = this.where(), place = this.places[JSON.stringify({ cwd, on })];
     if (!place?.repo || !this.kept(place.repo, on)) return;
     this.show(place.repo, place.root, on);
     cx.notify();
@@ -275,7 +283,7 @@ export default class Issues extends View {
           await cx.sleep(SETTLE);
           // Hidden or on another project meanwhile: not noted, so found again once this one shows.
           if (!this.shown()) { this.wasShown = false; return; }
-          if (JSON.stringify(location()) !== this.key || JSON.stringify({ root: this.root, on: this.on }) !== at) return;
+          if (JSON.stringify(this.where()) !== this.key || JSON.stringify({ root: this.root, on: this.on }) !== at) return;
           this.reread(cx);
         }
         this.refs.delete(at);
@@ -291,7 +299,7 @@ export default class Issues extends View {
 
   refresh(cx, force = false) {
     if (!enabled()) return;
-    const { cwd, on } = location(), key = JSON.stringify({ cwd, on });
+    const { cwd, on } = this.where(), key = JSON.stringify({ cwd, on });
     const moved = key !== this.key;
     if (this.loading && !moved && !force) return;
     this.key = key;
@@ -1377,7 +1385,7 @@ export default class Issues extends View {
     // Shown again, or a new folder while shown: read it after this render. `cx.notify()` throws
     // during render, and a task's body runs at once up to its first await, so it waits a tick
     // first (calling refresh here directly left the panel stuck on "Loading issues…" until ↻).
-    const here = JSON.stringify(location()), shown = !checking() && this.shown();
+    const here = JSON.stringify(this.where()), shown = !checking() && this.shown();
     if (shown && (!this.wasShown || here !== this.key) && here !== this.queued) {
       this.queued = here;
       cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.due(cx); });
@@ -1389,7 +1397,7 @@ export default class Issues extends View {
     // the bar drives nothing.
     const bar = this.drawn;
     if (!bar && !checking()) { this.drawn = true; cx.spawn(async cx => { await cx.sleep(0); cx.notify(); }); }
-    const t = theme(), bare = props()?.bare === true || inSheet(layout()) === true;
+    const t = theme(), bare = props()?.bare === true || (!this.pin && inSheet(layout()) === true);
     if (!enabled()) return v_flex().id("issues").size_full().p(14).gap(8)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(this.note(t, "Issues is turned off."))

@@ -1541,3 +1541,18 @@ test("the issue's menu says whether the list takes the keyboard back", () => {
     assert.deepEqual([one.opened.back, one.closed, one.asked], [back, ["o1"], asked], label);
   }
 });
+
+// ---- A window pinned to a folder (pop-out) ----
+
+test("pinned by props.root, it reads with the layout block hidden, and not with the window hidden", async () => {
+  const props = { root: "/a", on: null }, hidden = tree({ hidden: true });
+  const p = await open({ props, layout: hidden, folder: "/elsewhere", issues: [node(1)] });
+  assert.ok(p.ran().includes("gh api"), "read though the block is hidden");
+  assert.deepEqual([p.panel.repo, p.panel.issues.map(i => i.number)], ["me/a", [1]], "the pinned folder, not the focused one");
+  const q = await open({ props, layout: hidden, visible: false });
+  await q.draw(); await q.tick();
+  assert.deepEqual(q.ran(), [], "window hidden: nothing runs");
+  app.visible = true;
+  await q.draw();
+  assert.equal(reads(q.ran()), 1, "then it reads");
+});
