@@ -131,6 +131,77 @@ test('rejects invalid and oversized files without hiding a good 0% reading', t =
   assert.deepEqual(run(now, '--limits', '--no-state').quotas, [quota]);
 });
 
+test('an account digest is forwarded when well formed, and a bad one drops only itself', t => {
+  const { put, run } = fixture(t);
+  const acct = 'a1'.repeat(32);
+  put('good.json', { ...quota, account: 'one', acct });
+  for (const [i, bad] of ['A1'.repeat(32), 'a1'.repeat(31), 'a1'.repeat(33), 42, null].entries()) {
+    put(`bad-${i}.json`, { ...quota, account: `bad-${i}`, acct: bad });
+  }
+  for (const flags of [['--limits', '--no-state'], ['--limits'], []]) {
+    const quotas = run(now, ...flags).quotas;
+    assert.equal(quotas.length, 6, flags.join(' '));
+    assert.equal(quotas.find((q) => q.account === 'one').acct, acct);
+    assert.deepEqual(quotas.filter((q) => 'acct' in q).map((q) => q.account), ['one']);
+  }
+});
+
+test('another known account under the same slugs starts the imported history over', t => {
+  const { put, run } = fixture(t);
+  const a = 'a1'.repeat(32), b = 'b2'.repeat(32);
+  const read = (offset, pct, acct) => {
+    const at = now + offset * minute;
+    put('pi.json', { ...quota, at, acct, week: { ...quota.week, pct } });
+    return run(at, '--limits').quotas[0];
+  };
+  assert.equal(read(0, 80, a).week.pct, 80);
+  assert.equal(read(10, 5, a).week.pct, 80); // the same account: a drop waits to be confirmed
+  const other = read(20, 5, b);
+  assert.deepEqual([other.acct, other.week.pct, other.week.trail, other.week.restarts], [b, 5, [[now + 20 * minute, 5]], []]);
+  // No digest: the trail stays the last known account's.
+  assert.equal(read(30, 3).week.pct, 5);
+});
+
+test('a file\'s week.trail joins its history by the trail rules; a bad one drops only itself', t => {
+  const { put, run } = fixture(t);
+  const hour = 60 * minute, resets = now + 5 * day; // the window started two days ago
+  const reading = (account, trail) => ({ ...quota, account, week: { pct: 40, resets, ...(trail !== undefined && { trail }) } });
+  // 8 is noise under 10 (fewer than 3 points), and a trail only rises.
+  put('good.json', reading('good', [[now - 40 * hour, 10], [now - 30 * hour, 8], [now - 20 * hour, 25], [now - 2 * hour, 38]]));
+  const bad = {
+    unsorted: [[now - 2 * hour, 38], [now - 20 * hour, 25]],
+    many: Array.from({ length: 201 }, (_, i) => [now - (201 - i) * minute, 10]),
+    future: [[now - hour, 10], [now + 1, 20]],
+    early: [[resets - 7 * day - 6 * minute, 1], [now - hour, 10]],
+    high: [[now - hour, 101]],
+    low: [[now - hour, -1]],
+    text: [[now - hour, '10']],
+    shape: [[now - hour, 10, 1]],
+    none: 'trail',
+  };
+  for (const [name, trail] of Object.entries(bad)) put(name + '.json', reading(name, trail));
+  // Without history the reading is printed as before, trail or not.
+  const plain = run(now, '--limits', '--no-state').quotas;
+  assert.equal(plain.length, 1 + Object.keys(bad).length);
+  for (const q of plain) assert.deepEqual(q.week, { pct: 40, resets });
+  for (const flags of [['--limits'], []]) {
+    const byAccount = Object.fromEntries(run(now, ...flags).quotas.map((q) => [q.account, q.week]));
+    assert.deepEqual(Object.keys(byAccount).sort(), ['good', ...Object.keys(bad)].sort());
+    assert.deepEqual(byAccount.good.trail, [[now - 40 * hour, 10], [now - 20 * hour, 25], [now - 2 * hour, 38], [now, 40]], flags.join(' '));
+    assert.deepEqual(Object.keys(byAccount.good).sort(), ['pct', 'resets', 'restarts', 'samples', 'trail']);
+    for (const name of Object.keys(bad)) assert.deepEqual(byAccount[name].trail, [[now, 40]], name);
+  }
+  // Kept: the next file without a trail still shows the points, and a reset seen by the producer is
+  // a restart once a later point confirms it.
+  put('good.json', { ...reading('good'), at: now + hour, week: { pct: 41, resets } });
+  assert.deepEqual(run(now + hour, '--limits').quotas.find((q) => q.account === 'good').week.trail,
+    [[now - 40 * hour, 10], [now - 20 * hour, 25], [now - 2 * hour, 38], [now, 40], [now + hour, 41]]);
+  put('reset.json', { ...reading('reset'), at: now + hour, week: { pct: 5, resets, trail: [[now - 3 * hour, 30], [now - 2 * hour, 4]] } });
+  const reset = run(now + hour, '--limits').quotas.find((q) => q.account === 'reset').week;
+  assert.deepEqual(reset.restarts, [[now - 2 * hour, 30]]);
+  assert.equal(reset.pct, 5);
+});
+
 test('ignores symlinks to files and directories', { skip: process.platform === 'win32' }, t => {
   const { home, dir, run } = fixture(t);
   const other = path.join(home, 'elsewhere');

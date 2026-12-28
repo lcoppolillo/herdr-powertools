@@ -12,18 +12,18 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, machines, run, notify, hc, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, layoutOptions, nextCommand, checking } from "herdr";
+import { agents, terminals, panes, focused, spaces, machines, run, notify, hc, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, layoutOptions, nextCommand, checking, keys } from "herdr";
 import AgentMenu, { openAgentMenu } from "./agent-menu.js";
 import { byAttention, nextAttention, agentAction } from "./attention.js";
 import { KEY as UNREAD, marks, toggle } from "./unread.js";
+import { settleUnread } from "./unread-state.mjs";
 import { RANK, kidStatus, tree, icon, status, labelsOf, nameUnder, helperChoices, saveHelperChoices, helpersOf, agentRow, subRow } from "./agent-row.js";
+import * as C from "./controls.js";
 import * as pins from "./agent-pins.js";
 import * as alias from "./alias.js";
 import { TaskReader, TaskView } from "./tasks.js";
 
 const MOD = "mark-agents-unread";
-// How long a marked agent must be missing, its machine's layout readable, before its mark goes.
-const GONE_MS = 10000;
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -58,12 +58,28 @@ const SORTS = [
   { id: "grouped", label: "Grouped by space", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
+// Tab and Shift+Tab do nothing in the sort menu. Herdr's own would take the keyboard to a field elsewhere
+// in the window and leave the menu open. Herdr drops these when keys.json is saved: each opening looks
+// whether keys() says something else. A save that changes nothing there drops them until the mod is loaded again.
+let boundKeys = null;
+function bindSortKeys(cx) {
+  const version = JSON.stringify(keys());
+  if (version === boundKeys) return;
+  cx.bind_keys(["tab", "shift-tab"].map((keystroke) => ({ keystroke, action: `${MOD}.stay`, context: "SortAgents" })));
+  boundKeys = version;
+}
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu) {
+      this.at = SORTS.indexOf(sortOf());
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      bindSortKeys(cx);
+      return;
+    }
     // Opened by itself as a popup: a row's menu.
     if (props()?.agentMenu) {
       this.other = new AgentMenu();
@@ -84,7 +100,7 @@ export default class Agents extends View {
     // The Idle section starts folded and remembers whether it is open (as sheet-side).
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.attentionCycle = {};
-    this.missing = {}; // marked agent -> since when it hasn't been listed
+    this.unreadState = { focus: null, loaded: new Set(), idle: new Map(), missing: new Map() };
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
@@ -230,50 +246,46 @@ export default class Agents extends View {
     openAgentMenu(MOD, a);
   }
 
-  // The unread marks, less the ones that have served: the agent was opened again after the
-  // focus had been elsewhere, it is no longer idle (it says for itself now), or it is gone.
-  // A missing agent may only be unlisted while a layout loads: its mark waits.
-  settle(list, now) {
-    const all = marks();
-    const by = new Map(list.map((a) => [a.address, a]));
-    const at = focused()?.pane;
-    let next = null;
-    for (const [address, m] of Object.entries(all)) {
-      const a = by.get(address);
-      let keep = m;
-      if (!a) {
-        const machine = address.includes("/") ? address.split("/")[0] : null;
-        const ready = machines().some((x) => x.name === machine && x.layout === "ready");
-        // Only time with the layout readable counts.
-        if (!ready) delete this.missing[address];
-        else if (now - (this.missing[address] ??= now) >= GONE_MS) keep = null;
-      } else {
-        delete this.missing[address];
-        if (a.status !== "idle" || (a.focused && m.left)) keep = null;
-        else if (!m.left && !a.focused && at && at !== a.pane) keep = { left: true };
-      }
-      if (keep === m) continue;
-      next ??= { ...all };
-      if (keep) next[address] = keep;
-      else { delete next[address]; delete this.missing[address]; }
-    }
-    if (next) setShared(UNREAD, next);
-    return next ?? all;
-  }
-
   rank(a) {
     return RANK[a.status] ?? 0;
   }
 
+  // Up and Down move, starting at the current choice, Enter picks and Esc closes. No key goes on from here.
+  // Enter acts when it is let go, and only when it was pressed here: a held one would go on in the
+  // terminal once the menu is gone.
   sortMenu(t) {
     const on = sortOf().id;
+    const { overlay } = props();
+    const choose = (s) => {
+      setShared("agents.sort", s.id);
+      closeOverlay(overlay);
+    };
     return v_flex()
+      .id("menu")
+      .track_focus(this.handle)
+      .key_context("SortAgents")
+      .on_action(`${MOD}.stay`, () => {})
+      .on_key_down((e, cx) => {
+        cx.stop_propagation();
+        if (e.key === "down") this.at = (this.at + 1) % SORTS.length;
+        else if (e.key === "up") this.at = (this.at + SORTS.length - 1) % SORTS.length;
+        else if (e.key === "enter") this.enter ||= !e.is_held;
+        else if (e.key === "escape") closeOverlay(overlay);
+        else return;
+        cx.notify();
+      })
+      .on_key_up((e, cx) => {
+        cx.stop_propagation();
+        if (e.key !== "enter" || !this.enter) return;
+        this.enter = false;
+        choose(SORTS[this.at]);
+      })
       .w_full()
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
+      .children(SORTS.map((s, i) => h_flex()
         .id(`sort-${s.id}`)
         .h(31)
         .px(8)
@@ -281,14 +293,12 @@ export default class Agents extends View {
         .rounded(7)
         .items_center()
         .text_color(t.foreground)
+        .when(i === this.at, (el) => el.bg(t.selected))
         .hover((el) => el.bg(t.hover))
-        .on_click(() => {
-          setShared("agents.sort", s.id);
-          closeOverlay(props().overlay);
-        })
+        .on_click(() => choose(s))
         .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().child(s.label))
-        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
+        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.accent)))));
   }
 
   render(cx) {
@@ -308,13 +318,17 @@ export default class Agents extends View {
     const core = agents();
     if (!checking()) this.pinWork(asked, core, now, cx);
     const raw = pins.drawn(core, asked, now);
-    const unread = this.settle(raw, now);
+    const all = terminals();
+    const saved = marks();
+    const unread = settleUnread(this.unreadState, {
+      marks: saved, agents: core, terminals: all, machines: machines(), focus: focused(), now,
+    });
+    if (unread !== saved) setShared(UNREAD, unread);
     // A marked idle agent reads as done from here on: its dot, its section, its place.
     let list = raw.map((a) => (a.status === "idle" && unread[a.address] ? { ...a, status: "done", unread: true } : a));
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     // Agents by address: a kept helper (one with a pane) is drawn by subRow() with its tasks.
     this.byAddress = new Map(list.map((a) => [a.address, a]));
-    const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     this.track(list, now);
@@ -452,7 +466,7 @@ export default class Agents extends View {
         })
         .child(div().flex_1())
         .when(!open && !byPriority && top && top !== "idle", (el) => el.child(status(t, { status: top }, true)))
-        .when(!open || g.idle, (el) => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).flex_none().text_color(t.dim)));
+        .when(!open || g.idle, (el) => el.child(C.chevron(t, open)));
     };
     const rows = collapsed
       ? list.flatMap(withKids)
@@ -474,19 +488,8 @@ export default class Agents extends View {
       .child(h_flex().gap(6).items_center().child("Agents")
         .when(raw.length > 0, (el) => el.child(div().text_color(t.dim).opacity(0.8).child(String(raw.length))))
         .when(needs > 0, (el) => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`))))
-      .child(h_flex()
-        .id("ag-sort")
-        .size(26)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(7)
-        .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .cursor_pointer()
-        .tooltip(`Sort agents: ${sort.label}`)
-        .on_click(() => openOverlay({ mod: MOD, kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-        .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(15).flex_none()));
+      .child(C.icon(t, "ag-sort", C.chrome(sort.icon), `Sort agents: ${sort.label}`,
+        () => openOverlay({ mod: MOD, kind: "popup", width: 200, height: 140, props: { sortMenu: true } }), { place: "sidebar" }));
 
     return v_flex()
       .size_full()
