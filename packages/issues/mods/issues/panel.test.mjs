@@ -2243,6 +2243,57 @@ test("a failed refresh stays on its tab after switching away and back", async ()
   assert.equal(p.panel.error, null, "a read that succeeds clears it");
 });
 
+test("a runs read that ends while Issues is being read sets or clears the warning of Actions", async () => {
+  for (const [how, before, after] of [["a retry that succeeds", "gh: HTTP 502", null], ["a retry that fails", null, "gh: HTTP 502"]]) {
+    const p = await onRuns({ issues: [node(1)], runs: [ciRun(1)] });
+    app.runsFail = before;
+    p.panel.refresh(p.cx, true); await settle();
+    const held = holdRuns();
+    p.panel.refresh(p.cx, true); await settle();
+    assert.equal(held.held.length, 1, `${how}: held`);
+    p.ran();
+    p.panel.setTab("issues", p.cx); await settle();
+    assert.equal(reads(p.ran()), 1, `${how}: the issues are read meanwhile`);
+    app.runsFail = after;
+    held.release(); await settle();
+    assert.equal(p.panel.error, null, `${how}: nothing on Issues`);
+    p.panel.setTab("actions", p.cx);
+    assert.equal(p.panel.error, after, how);
+  }
+});
+
+test("an earlier runs read that ends last leaves the later one's warning as it is", async () => {
+  for (const [how, first, second] of [["the earlier one fails", "gh: HTTP 502", null], ["the earlier one succeeds", null, "gh: HTTP 502"]]) {
+    const p = await onRuns({ runs: [ciRun(1)] });
+    const run = app.exec, held = holdRuns();
+    p.panel.refresh(p.cx, true); await settle();
+    app.exec = run; app.runsFail = second;
+    p.panel.refresh(p.cx, true); await settle();
+    app.runsFail = first;
+    held.release(); await settle();
+    assert.equal(p.panel.error, second, how);
+  }
+});
+
+test("a failed refresh is still said in another folder of the repository, but not on another machine", async () => {
+  const p = await onRuns({ roots: { "/a/src": "/a" }, issues: [node(1)], runs: [ciRun(1)] });
+  const visit = async (folder, machine = null) => { Object.assign(app, { folder, machine }); await p.draw(); await settle(); };
+  const onActions = () => { p.panel.setTab("actions", p.cx); const { error } = p.panel; p.panel.setTab("issues", p.cx); return error; };
+  // The runs of the other machine are kept too, so that nothing is read on the way.
+  await visit("/a", "box"); await visit("/a");
+  p.panel.setTab("issues", p.cx); await settle(); p.panel.setTab("actions", p.cx);
+  app.runsFail = "gh: HTTP 502";
+  p.panel.refresh(p.cx, true); await settle();
+  p.panel.setTab("issues", p.cx); await settle();
+  for (const how of ["seen for the first time", "seen before"]) {
+    await visit("/a/src");
+    assert.match(onActions() ?? "", /502/, `a folder ${how}`);
+    await visit("/a");
+  }
+  await visit("/a", "box");
+  assert.equal(onActions(), null, "another machine");
+});
+
 test("two workflows with one name are counted as two", async () => {
   const p = await onRuns({ runs: [ciRun(1), ciRun(2, { workflow_id: 2, head_branch: "dev" })] });
   assert.ok((await textsOf(p)).includes("2 workflows"));
