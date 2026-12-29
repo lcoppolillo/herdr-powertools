@@ -8,6 +8,7 @@ const definitions = [
     variant: { mod: "git-panel", label: "Git", width: 54, toggle: "toggle-git" } },
   { id: "issues", mod: "issues", label: "Issues", icon: "mods/issues/issues.svg", width: 74 },
   { id: "database", mod: "database-explorer", label: "Databases", icon: "mods/database-explorer/database.svg", width: 102, toggle: "toggle-database" },
+  { id: "containers", mod: "containers", label: "Containers", icon: "mods/containers/containers.svg", width: 106, toggle: "toggle-containers" },
 ];
 
 export function panelTools(body, workspace) {

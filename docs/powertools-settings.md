@@ -10,9 +10,9 @@ Under **File Explorer**, enter the extensions to open in their system default ap
 
 **Add launcher…** accepts a menu name, a unique ID, and the file or folder targets. For a command, enter each argument on its own line. You can also configure file extensions, search-match arguments, or a macOS bundle identifier. Editing a launcher here keeps its definitions for other operating systems. **Restore defaults…** asks before replacing the list with the built-in presets. [External app file format](external-apps.md)
 
-**Features** controls the background work of [Agent Usage](usage.md), [Machine Stats](machine-stats.md), [Database Explorer](database-explorer.md), [Docker and DDEV in Spaces](spaces-sidebar.md), [Agent tasks](unread-agents.md#agent-tasks), the [Issues](issues.md) panel and [Spotify Mini](spotify-mini.md). Each starts on when installed and supported. Switch it off to stop new work and hide its controls. An existing command can finish. Turning a feature back on restores your preferences. While Machine Stats is on, choose a **Stats refresh** interval of 10, 30 or 60 seconds. **Git state in Spaces** stops the Spaces sidebar's `git` runs and repo watches, and with them the branch and ahead and behind marks.
+**Features** controls the background work of [Agent Usage](usage.md), [Machine Stats](machine-stats.md), [Database Explorer](database-explorer.md), [Containers](containers.md), [Docker and DDEV in Spaces](spaces-sidebar.md), [Agent tasks](unread-agents.md#agent-tasks), the [Issues](issues.md) panel and [Spotify Mini](spotify-mini.md). Each starts on when installed and supported. Switch it off to stop new work and hide its controls. An existing command can finish. Turning a feature back on restores your preferences. While Machine Stats is on, choose a **Stats refresh** interval of 10, 30 or 60 seconds. **Git state in Spaces** stops the Spaces sidebar's `git` runs and repo watches, and with them the branch and ahead and behind marks.
 
-Under **Tabs and pane headers**, turn on **Toolbar labels** to show the names of the Editor, Files, Search, Git, Issues and Databases buttons on the Power Tools tab bar. Off, the default, they are icons, each named when you point at it. The tab bar changes at once. A window too narrow for the names shows the icons either way, and one too narrow for the icons hides the buttons.
+Under **Tabs and pane headers**, turn on **Toolbar labels** to show the names of the Editor, Files, Search, Git, Issues, Databases and Containers buttons on the Power Tools tab bar. Off, the default, they are icons, each named when you point at it. The tab bar changes at once. A window too narrow for the names shows the icons either way, and one too narrow for the icons hides the buttons.
 
 ![Power Tools Settings showing the feature switches and Stats refresh](images/settings-features.webp)
 
@@ -20,7 +20,7 @@ These choices follow you across layouts. On the first use of the updated Power T
 
 **Quick Actions** lets you choose where agents save new scripts and how long a new background job can run. **Reset** restores the default script directory. **−** and **+** change the timeout by 5 minutes, or by 1 minute below 5, and save it at once. The initial timeout is 30 minutes. The gear in the Quick Actions picker opens this section directly. [Quick Actions](quick-actions.md)
 
-**Agent Usage** appears when that mod is installed. Click **Settings…** in Agent Usage to open this section directly. If Power Tools Settings is missing or too old to show Mistral Vibe, Agent Usage opens the same tabs in a standalone dialog. If only Power Tools Settings is up to date, it prompts you to update Agent Usage for Mistral Vibe.
+**Agent Usage** appears when that mod is installed. Click **Settings…** in Agent Usage to open this section directly. If Power Tools Settings is missing or too old to support Claude or Mistral Vibe online checks, Agent Usage opens the same tabs in a standalone dialog. When Agent Usage is too old for either check, Settings asks you to update it. You can still use Claude’s statusline and **Show** switch.
 
 | Tab | What to do here |
 |---|---|
@@ -28,5 +28,7 @@ These choices follow you across layouts. On the first use of the updated Power T
 | [Collection](usage.md#collection) | Turn on [Simple mode](usage.md#simple-mode) for local quota checks and a compact list of limits. Choose which agents to read here and on connected machines. Enable or disable Docker discovery for Claude Code and Codex. |
 | [Models](usage.md#models) | Classify third-party models and set prices. **Resume draft** restores unfinished prices while Settings stays open, including models opened from a saved dashboard. |
 | [Forecast](usage.md#forecast) | Set daily hours, breaks and days off for all agents. |
+
+For Mistral Vibe, **Log in** closes Settings and any Agent Usage dialog that opened it. The [sign-in space](usage.md#online-quota-checks) opens on this computer.
 
 **Show** only changes visibility. Claude, Codex, Copilot, Mistral Vibe and Antigravity each have a separate **Check online** switch, off by default. Enabling one allows that CLI to contact its provider here and on connected machines. Simple mode checks this computer only. The **omp** section has a **Check online** switch of its own, also off by default. With it on, omp contacts [every service it has a login for](usage.md#omp), from this computer only.

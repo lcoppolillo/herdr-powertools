@@ -17,6 +17,14 @@
       {"crop": [1258, 147, 383, 545], "at": [983, 357], "width": 242}
     ]
   },
+  "containers": {
+    "caption": "See every Docker container, its logs and a shell.",
+    "heading_size": 86,
+    "shots": [
+      {"crop": [100, 60, 688, 800], "at": [560, 80], "width": 460},
+      {"crop": [892, 130, 688, 800], "at": [790, 180], "width": 460}
+    ]
+  },
   "agent-usage": {
     "caption": "Track usage and limits across coding agents.",
     "shots": [
@@ -133,7 +141,7 @@
     "caption": "Disguise project names while you share your screen.",
     "shots": [
       {"crop": [91, 57, 366, 517], "at": [599, 104], "width": 353},
-      {"crop": [576, 427, 366, 517], "at": [864, 226], "width": 364}
+      {"crop": [496, 427, 366, 517], "at": [864, 226], "width": 364}
     ]
   }
 }

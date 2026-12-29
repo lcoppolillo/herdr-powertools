@@ -1,7 +1,7 @@
 #!/bin/bash
 # shoot.sh [step ...]: the raw shots the pictures are made from, each the whole window as the app
 # drew it, into the sandbox's raw/. After scene.sh. With no step named, all of them, in this order:
-#   diff images editor guides split files search goto issues switcher git sidebar stats agents window usage review history ci tools spotify settings panes database providers
+#   diff images editor guides split files search goto issues containers switcher git sidebar stats agents window usage review history ci tools spotify settings panes database providers
 # A step sets the zoom and the panels it needs. The crop boxes in pictures.json are in these shots'
 # pixels: a step that changes a zoom, a panel's width or a pane's place moves them.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -157,6 +157,20 @@ s_issues() {
   h layout.select '{"stack":"panel-body","child":"files"}'
 }
 
+# The Containers panel in a project with a Compose stack, and a container's right-click menu.
+s_containers() {
+  zoom 1.6; h layout.hide '{"id":"sidebar"}'; h space.select "{\"id\":\"$S2\"}"
+  nap 1.5; draw 2   # the space's own choice of panel comes back first
+  h layout.show '{"id":"containers"}'; h layout.show '{"id":"panel"}'
+  h layout.select '{"stack":"panel-body","child":"containers"}'; h layout.resize '{"id":"panel","px":430}'
+  nap 2; draw 6
+  shot containers
+  req '[{"overlay":{"mod":"containers","kind":"popup","at":{"x":1700,"y":240},"width":236,"height":460,"props":{"menu":{"id":"0","name":"atlas-api-web-1","label":"atlas-api-web-1","state":"running","ports":["http://localhost:8080"]}}}}]' 3
+  shot containers-menu
+  h overlay.close
+  h layout.select '{"stack":"panel-body","child":"files"}'; h space.select "{\"id\":\"$S1\"}"
+}
+
 # Go To, with the selected agent waiting for approval.
 s_switcher() {
   zoom 1.5
@@ -287,7 +301,10 @@ s_window() {
   h pane.focus "{\"terminal\":\"$TERM1\"}"; draw 3
   open_file "$R/packages/git-panel/mods/git-panel/git.js" 145; nap 3; draw 4
   shot hero
+  # Leave room for the longer tab names and the arrow without cropping into the editor.
+  h layout.hide '{"id":"panel"}'
   h hide-names.toggle; nap 1.5; draw 4; shot hidden
+  h layout.show '{"id":"panel"}'
   h hide-names.toggle; nap 1; draw 3
 }
 
@@ -501,7 +518,7 @@ PY
   h layout.show '{"id":"sidebar"}'; h layout.select '{"stack":"panel-body","child":"files"}'
 }
 
-steps=("$@"); [ ${#steps[@]} -gt 0 ] || steps=(diff images editor guides split files search goto issues switcher git sidebar stats agents window usage review history ci tools spotify settings panes database providers)
+steps=("$@"); [ ${#steps[@]} -gt 0 ] || steps=(diff images editor guides split files search goto issues containers switcher git sidebar stats agents window usage review history ci tools spotify settings panes database providers)
 for s in "${steps[@]}"; do
   declare -F "s_$s" >/dev/null || { echo "shoot: no step $s"; exit 1; }
   echo "== $s"; "s_$s"

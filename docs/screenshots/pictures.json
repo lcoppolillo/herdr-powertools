@@ -137,6 +137,12 @@
         {"src": "raw/issues.png", "crop": [1519, 74, 688, 1291], "at": [872, 70], "radius": 18}
       ]
     },
+    "containers": {
+      "cards": [
+        {"src": "raw/containers.png", "crop": [1519, 74, 688, 860], "at": [100, 60], "radius": 18},
+        {"src": "raw/containers-menu.png", "crop": [1519, 74, 688, 860], "at": [892, 130], "radius": 18}
+      ]
+    },
     "git-panel": {
       "cards": [
         {"src": "raw/git-graph.png", "crop": [1519, 74, 688, 1291], "at": [120, 70], "radius": 18},
@@ -197,7 +203,7 @@
     "hide-names": {
       "cards": [
         {"src": "raw/hero.png", "crop": [0, 0, 1015, 567], "at": [90, 56], "radius": 13, "lights": [16, 21, 12, 20]},
-        {"src": "raw/hidden.png", "crop": [0, 0, 1015, 567], "at": [575, 426], "radius": 13, "lights": [16, 21, 12, 20]}
+        {"src": "raw/hidden.png", "crop": [0, 0, 1095, 567], "at": [495, 426], "radius": 13, "lights": [16, 21, 12, 20]}
       ]
     }
   }

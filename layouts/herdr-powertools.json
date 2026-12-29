@@ -457,6 +457,17 @@
                           }
                         },
                         {
+                          "id": "file-preview",
+                          "hidden": true,
+                          "type": "block",
+                          "content": {
+                            "mod": "file-preview",
+                            "props": {
+                              "mode": "side"
+                            }
+                          }
+                        },
+                        {
                           "id": "database",
                           "hidden": true,
                           "type": "block",
@@ -483,6 +494,14 @@
                           "hidden": true,
                           "content": {
                             "mod": "issues"
+                          }
+                        },
+                        {
+                          "id": "containers",
+                          "type": "block",
+                          "hidden": true,
+                          "content": {
+                            "mod": "containers"
                           }
                         }
                       ]
@@ -603,6 +622,19 @@
             "mod": "holiday-goodies",
             "props": {
               "headless": true
+            }
+          },
+          "size": {
+            "px": 0
+          }
+        },
+        {
+          "id": "pop-out-keys",
+          "type": "block",
+          "content": {
+            "mod": "pop-out",
+            "props": {
+              "keys": true
             }
           },
           "size": {

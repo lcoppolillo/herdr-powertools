@@ -19,7 +19,7 @@ The surfaces:
 
 | Surface | What it is |
 |---|---|
-| Side panel | Files, Search, Issues, Git and Databases, in the sheet at the right |
+| Side panel | Files, Search, Issues, Git, Databases and Containers, in the sheet at the right |
 | Pane | File Editor, Git Diff and the pane of Database Explorer, beside the terminals |
 | Large window | The dialogs of Power Tools Settings, Agent Usage and Quick Actions, apart from their questions. A **settings window** is Power Tools Settings, or the settings of Agent Usage in a dialog of their own |
 | Small dialog | Every other dialog: a name, a question, a form, the failed CI run. The player of Spotify Mini takes only the close mark and the form field from the small dialog, in colors of its own |
@@ -41,7 +41,7 @@ New text never has another size than these. A use that is named here has only th
 | 11.5 | Sidebar headings. In a small dialog: a field's label and the hint under a field. The dropdown button. Segmented controls in side panels and panes |
 | 11.8 | Text in the status row |
 | 12 | Empty and loading text. Toolbar buttons. Primary, secondary and red buttons in side panels, panes and the sidebar, apart from "Commit" and "Push". Dropdown lists outside a large window. Filter fields. The commit message. The match rows of Search. Descriptions and captions in settings. The figures of the usage widget and of the machine stats, except in their small forms, such as the rail |
-| 12.5 | Panel headers. Dense rows. The base text of Git, Databases and Issues. Panel fields. Primary, secondary and red buttons in small dialogs and large windows, "Commit" and "Push" |
+| 12.5 | Panel headers. Dense rows. The base text of Git, Databases, Containers and Issues. Panel fields. Primary, secondary and red buttons in small dialogs and large windows, "Commit" and "Push" |
 | 12.8 | Context menus. The dialog input. The search field of a picker and its rows with one line, apart from the rows of Quick Actions |
 | 13 | The base text everywhere else: the rows of Files, the file rows of Search, sidebar rows, the text of a question. Form fields. Section headings and dropdown lists in a large window. Segmented controls in small dialogs and large windows. The database grid |
 | 13.5 | In a settings window: a row's title and the entries of the left list |
@@ -104,7 +104,7 @@ An SVG file may hold the colors of a brand or a picture. Every other SVG is draw
 |---|---|
 | Frame | In the sheet: no background, border, radius or line of its own. Elsewhere: `rounded(10)`, `t.background`, a `t.border` border, and a header of 42 px with a line under it (core) |
 | Header | In the sheet 32 px, `pl(14) pr(8)`, with `gap(2)` between all parts. From the left: title, project name, buttons |
-| Title | 12.5 px `font_medium`: "Files", "Search", "Issues", "Git", "Databases" |
+| Title | 12.5 px `font_medium`: "Files", "Search", "Issues", "Git", "Databases", "Containers" |
 | Project name | 12.5 px `t.dim`, `px(6)` (so 8 px from the title), truncated, at the right end before the buttons, in every panel. Where the panel has several repositories, their dropdown button is in this place |
 | Header buttons | Icon buttons. While the panel reads, the spinner takes the place of the refresh icon |
 | Fields under the header | 12 px from the left and the right edge of the panel |
@@ -114,7 +114,7 @@ An SVG file may hold the colors of a brand or a picture. Every other SVG is draw
 | Rows of | Height | Radius | Text | Icon | Chevron |
 |---|---|---|---|---|---|
 | Files, and the file rows of Search (core) | 28 | 7 | 13 | 14 | 12 |
-| Git, Git Diff and Databases: the dense row | 26 | 7 | 12.5 | 12 | 11 |
+| Git, Git Diff, Databases and Containers: the dense row | 26 | 7 | 12.5 | 12 | 11 |
 | Search, the match rows under a file | 24 | 6 | 12, the code font | | |
 
 The first two have `px(8) gap(7)`, `t.hover` under the pointer and `t.selected` when chosen. Each level of a file tree is set in 18 px (core).
@@ -277,8 +277,8 @@ When to use which:
 
 - **Letter case.** Menu items, buttons, dialog titles, headings in dialogs and the titles of entries in the command palette are in sentence case: "Copy relative path", "Stash all". Only the section headings of side panels and panes are in capitals.
 - **Names keep their capitals:**
-  - the features, as the README writes them: Agent Usage, Agents Sidebar, Back and Forward, Database Explorer, File Editor, File Explorer, Git Diff, Git Panel, Go To, Go to File, Hide Names, Issues, Machine Stats, Power Tools Settings, Project Search, Quick Actions, Spaces Sidebar, Spotify Mini
-  - the panels: Files, Search, Issues, Git, Databases
+  - the features, as the README writes them: Agent Usage, Agents Sidebar, Back and Forward, Containers, Database Explorer, File Editor, File Explorer, Git Diff, Git Panel, Go To, Go to File, Hide Names, Issues, Machine Stats, Power Tools Settings, Project Search, Quick Actions, Spaces Sidebar, Spotify Mini
+  - the panels: Files, Search, Issues, Git, Databases, Containers
   - programs, services, places and formats: GitHub, Git, VS Code, Finder, Trash, Recycle Bin, Docker, DDEV, Claude Code, Codex, Copilot, Spotify, Herdr, Markdown, SQL, CSV, JSON, HTML, SVG, PDF, ID, URL
   - the names of keys: Enter, Esc, Cmd, Page Up
 - **A feature has one name**, the one in the README. Side panels have the short titles of the table above: the feature is "Git Panel" and its header reads "Git".
@@ -344,7 +344,7 @@ These characters are text, and stay: `↑ ↓` and `+ −` before a number, `↑
 | Issues, an unfolded issue | Its secondary buttons and its chips have a border and no fill | The card is `t.raised`, so a filled one could not be seen |
 | Search, rows | The buttons of a row show under the pointer, in the place of the count or the line number | The match keeps its room while the pointer is elsewhere |
 | Files | No preview. Several selected rows are `t.selection`. The search icon opens the Search panel | Files open in File Editor. `t.selected` is the row the keyboard is on or, while the panel does not have the keyboard, the row of the file the editor shows |
-| The five side panels | They find out by themselves that they are in the sheet, and take no `bare` prop | A mod's `localStorage` goes by its props, so a new prop would lose what is stored |
+| The six side panels | They find out by themselves that they are in the sheet, and take no `bare` prop | A mod's `localStorage` goes by its props, so a new prop would lose what is stored |
 | Git graph rows, commit rows of Git Diff | No hover color | The rows of a virtual list take no handlers |
 | Git graph | 26 px rows with no radius | The lines of the graph are computed from the row's height |
 | Database grid | 13 px text. The status is always there: in an SQL tab on a line of its own under the editor, and in a table tab at the right end of the row with the page arrows. That row shows also while the table loads and when it fails, and with no grid the status is at its left | The column widths are computed for that size. Loading must move nothing |

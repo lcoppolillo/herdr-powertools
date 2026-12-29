@@ -1,0 +1,9 @@
+{
+  "global": {
+    "cmd-alt-w": "pop-out.toggle",
+    "cmd-alt-e": "pop-out.editor",
+    "cmd-alt-f": "pop-out.files",
+    "cmd-alt-g": "pop-out.git",
+    "cmd-alt-i": "pop-out.issues"
+  }
+}

@@ -163,3 +163,23 @@ test("the Power Tools README displays its standalone screenshots at their origin
   assert.equal(blocks.at(-1).end, text.length);
   for (let i = 1; i < blocks.length; i++) assert.equal(blocks[i - 1].end, blocks[i].start);
 });
+
+test("a closed top-level mermaid fence becomes a diagram block with its source", () => {
+  const fence = "```mermaid\nflowchart LR\n  A --> B\n```";
+  const text = ["# Plan", fence, "~~~ mermaid\nsequenceDiagram\n  A->>B: hi\n~~~", "End"].join("\n\n");
+  const blocks = scanMarkdownImages(text);
+  const diagrams = blocks.filter(b => b.type === "mermaid");
+  assert.deepEqual(diagrams.map(d => d.source), ["flowchart LR\n  A --> B\n", "sequenceDiagram\n  A->>B: hi\n"]);
+  assert.equal(text.slice(diagrams[0].start, diagrams[0].end), fence);
+  for (let i = 1; i < blocks.length; i++) assert.equal(blocks[i - 1].end, blocks[i].start);
+  assert.equal(blocks.at(-1).end, text.length);
+});
+
+test("other fences stay code: another language, mermaid-like names and an unclosed fence", () => {
+  assert.equal(scanMarkdownImages("```mermaidjs\nA\n```\n\n```js\nmermaid\n```"), null);
+  assert.equal(scanMarkdownImages("Text\n\n```mermaid\nflowchart LR\n  A --> B\n"), null);
+});
+
+test("a mermaid fence inside another fence is code", () => {
+  assert.equal(scanMarkdownImages("````md\n```mermaid\nflowchart LR\n```\n````"), null);
+});

@@ -346,3 +346,301 @@ test("a title and body are saved only over what editing started from", async () 
   await assert.rejects(editIssue("me/a", 7, { title: "New", body: "" }, { title: "Old", body: "" }, "/a", null), /changed on GitHub/);
   assert.deepEqual(writes, []);
 });
+
+// ---- An issue's conversation (read only, never for an agent) ----
+
+// gh as GitHub answers the conversation query: `issue` is what it says the issue is (undefined: gh fails with `fails`).
+const { comment, conversation } = await import("../../../../docs/tests/issues-host.mjs");
+const answering = (issue, fails = "") => {
+  app.calls = [];
+  app.exec = async (cmd, args, { cwd, on } = {}) => {
+    app.calls.push(Object.assign([cmd, ...args], { cwd, on }));
+    return issue === undefined ? { code: 1, stdout: "", stderr: fails } : { code: 0, stdout: JSON.stringify({ data: { repository: { issue } } }), stderr: "" };
+  };
+};
+
+test("fetchConversation is one gh api graphql read with the number written into the query", async () => {
+  answering(conversation({ comments: [comment(1)] }));
+  await data.fetchConversation("me/a", "/a", "vps", 7);
+  assert.equal(app.calls.length, 1);
+  const [[cmd, ...args]] = app.calls;
+  assert.equal(cmd, "gh");
+  assert.deepEqual(args.slice(0, 4), ["api", "graphql", "--hostname", "github.com"]);
+  assert.deepEqual(args.filter((_, k) => k >= 4 && k % 2 === 0), ["-f", "-f", "-f"]);
+  assert.match(args.find(a => a.startsWith("query=")), /issue\(number:7\)\{url comments\(last:30\)/);
+  assert.deepEqual(args.filter(a => /^(owner|name)=/.test(a)), ["owner=me", "name=a"]);
+  assert.equal(app.calls[0].on, "vps");
+});
+
+test("fetchConversation refuses a number that isn't a positive whole one, and runs nothing", async () => {
+  answering(conversation());
+  for (const bad of [0, -1, 1.5, "7", NaN]) await assert.rejects(data.fetchConversation("me/a", "/a", null, bad), /bad number/, String(bad));
+  assert.equal(app.calls.length, 0);
+});
+
+test("an issue's comments oldest first, the hidden ones left out and counted, and the earlier ones counted", async () => {
+  answering(conversation({ comments: [comment(5, { body: "last" }), comment(2, { body: "first", author: null }), comment(4, { hidden: true })], total: 35, url: "https://x/3" }));
+  const read = await data.fetchConversation("me/a", "/a", null, 3);
+  assert.deepEqual(read.entries.map(e => [e.author, e.body]), [[null, "first"], ["ana", "last"]]);
+  assert.equal(read.entries[0].at, Date.parse("2026-02-02T10:00:00Z"));
+  assert.equal(read.hidden, 1);
+  assert.equal(read.earlier, 32);
+  assert.equal(read.url, "https://x/3");
+});
+
+test("fetchConversation throws gh's error, and when GitHub answers no issue", async () => {
+  answering(undefined, "HTTP 502");
+  await assert.rejects(data.fetchConversation("me/a", "/a", null, 1), /HTTP 502/);
+  answering(null);
+  await assert.rejects(data.fetchConversation("me/a", "/a", null, 1), /GitHub returned no conversation/);
+});
+
+test("foldText cuts a long body at a line, and closes a code block it cuts open", () => {
+  assert.deepEqual(data.foldText("a\nb"), { short: "a\nb", long: false });
+  const nine = Array.from({ length: 9 }, (_, k) => `l${k}`).join("\n");
+  assert.deepEqual(data.foldText(nine), { short: "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7", long: true });
+  const code = ["x", "```js", "1", "2", "3", "4", "5", "6", "7", "```"].join("\n");
+  assert.equal(data.foldText(code).short, "x\n```js\n1\n2\n3\n4\n5\n6\n```");
+  const wide = `${"a".repeat(500)}\n${"b".repeat(500)}`;
+  assert.deepEqual(data.foldText(wide), { short: "a".repeat(500), long: true });
+});
+
+// ---- Pull requests (read only) ----
+
+const pullNode = (number, { state = "SUCCESS", contexts = [], total = contexts.length, ...more } = {}) => ({
+  number, title: `p${number}`, url: `https://x/pull/${number}`, body: "\n  text\n", isDraft: false, reviewDecision: null, headRefName: `b${number}`,
+  updatedAt: `2026-03-${String(number).padStart(2, "0")}T10:00:00Z`, author: { login: "ana" }, authorAssociation: "MEMBER",
+  labels: { nodes: [{ name: "bug", color: "d73a4a" }] },
+  closingIssuesReferences: { nodes: [{ number: 4, title: "t4", url: "https://x/4", repository: { nameWithOwner: "me/a" } }] },
+  commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { totalCount: total, nodes: contexts } } } }] },
+  ...more,
+});
+const pulling = pages => {
+  app.calls = [];
+  app.exec = async (cmd, args, { cwd, on } = {}) => {
+    app.calls.push(Object.assign([cmd, ...args], { cwd, on }));
+    const cursor = args.find(a => a.startsWith("cursor="))?.slice(7);
+    const page = pages[cursor ? Number(cursor) : 0];
+    const more = pages[(cursor ? Number(cursor) : 0) + 1];
+    return { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { nameWithOwner: "me/a", pullRequests: { totalCount: 9, pageInfo: { hasNextPage: Boolean(more), endCursor: String((cursor ? Number(cursor) : 0) + 1) }, nodes: page } } } }) };
+  };
+};
+
+test("fetchPulls sends -f and --hostname, reads pages until go() says no", async () => {
+  pulling([[pullNode(1)], [pullNode(2)]]);
+  const read = await data.fetchPulls("git.example.com/o/n", "/a", "vps");
+  assert.deepEqual(read.pulls.map(p => p.number), [1, 2]);
+  assert.equal(read.total, 9);
+  for (const call of app.calls) {
+    assert.ok(!call.includes("-F"));
+    assert.deepEqual(call.slice(0, 5), ["gh", "api", "graphql", "--hostname", "git.example.com"]);
+    assert.ok(call.includes("owner=o") && call.includes("name=n"));
+    assert.equal(call.on, "vps");
+  }
+  assert.ok(app.calls[1].includes("cursor=1") && !app.calls[0].some(a => a.startsWith("cursor=")));
+  pulling([[pullNode(1)], [pullNode(2)]]);
+  assert.equal(await data.fetchPulls("me/a", "/a", null, () => false), null);
+  assert.equal(app.calls.length, 1);
+});
+
+test("a pull request on two pages is listed once", async () => {
+  pulling([[pullNode(1), pullNode(2)], [pullNode(2), pullNode(3)]]);
+  const read = await data.fetchPulls("me/a", "/a", null);
+  assert.deepEqual(read.pulls.map(p => p.number), [1, 2, 3]);
+  assert.equal(read.total, 9);
+});
+
+test("a pull request is read with its state, closes, author and checks", async () => {
+  pulling([[pullNode(5, { state: "FAILURE", authorAssociation: "NONE", contexts: [{ __typename: "CheckRun", name: "x", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "u" }], total: 12 })]]);
+  const [p] = (await data.fetchPulls("me/a", "/a", null)).pulls;
+  assert.equal(p.state, "failing");
+  assert.equal(p.outsider, true);
+  assert.equal(p.body, "  text");
+  assert.equal(p.branch, "b5");
+  assert.equal(p.checks.total, 12);
+  assert.deepEqual(p.labels, [{ name: "bug", color: "#d73a4a" }]);
+  assert.deepEqual(p.closes, [{ number: 4, title: "t4", url: "https://x/4", elsewhere: null }]);
+});
+
+test("fetchPulls throws gh's error, and when GitHub answers no pull requests", async () => {
+  app.exec = async () => ({ code: 1, stdout: "", stderr: "HTTP 502" });
+  await assert.rejects(data.fetchPulls("me/a", "/a", null), /HTTP 502/);
+  app.exec = async () => ({ code: 0, stdout: JSON.stringify({ data: { repository: {} } }), stderr: "" });
+  await assert.rejects(data.fetchPulls("me/a", "/a", null), /GitHub returned no pull requests/);
+});
+
+test("checks list failed first and keep each url", async () => {
+  pulling([[pullNode(1, { state: "FAILURE", contexts: [
+    { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://x/lint" },
+    { __typename: "StatusContext", context: "ci/old", state: "PENDING", targetUrl: "https://x/old" },
+    { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://x/build" },
+  ] })]]);
+  const [p] = (await data.fetchPulls("me/a", "/a", null)).pulls;
+  assert.deepEqual(p.checks.runs, [
+    { name: "build", result: "failed", url: "https://x/build" },
+    { name: "ci/old", result: "running", url: "https://x/old" },
+    { name: "lint", result: "passed", url: "https://x/lint" },
+  ]);
+});
+
+const lite = (number, extra = {}) => ({ number, title: `t${number}`, names: [], branch: `b${number}`, author: "ana", updated: number, state: "open", ...extra });
+
+test("@ana finds by author, a branch word finds by branch, #12 is exact", () => {
+  const list = [lite(1, { author: "ana" }), lite(12, { author: "bo", branch: "fix-login" }), lite(123, { author: "bo", names: ["docs"] })];
+  const found = text => data.searchPulls(list, text).map(p => p.number);
+  assert.deepEqual(found("@ana"), [1]);
+  assert.deepEqual(found("login"), [12]);
+  assert.deepEqual(found("docs"), [123]);
+  assert.deepEqual(found("#12"), [12]);
+});
+
+test("a failing draft goes to Drafts", () => {
+  const groups = data.pullGroups([lite(1, { state: "draft" }), lite(2, { state: "failing" }), lite(3, { state: "failing", updated: 9 })]);
+  assert.deepEqual(groups.map(g => [g.id, g.title, g.issues.map(p => p.number)]), [["failing", "Checks fail", [3, 2]], ["draft", "Drafts", [1]]]);
+});
+
+test("CHANGES_REQUESTED is the \"Changes requested\" group", async () => {
+  pulling([[pullNode(1, { reviewDecision: "CHANGES_REQUESTED" })]]);
+  const { pulls } = await data.fetchPulls("me/a", "/a", null);
+  assert.deepEqual(data.pullGroups(pulls).map(g => [g.id, g.title]), [["changes", "Changes requested"]]);
+});
+
+// A pull request's conversation as GitHub answers `pullRequest(number:N)`.
+const review = (day, state, { body = `r${day}`, hidden = false, threads = 0 } = {}) => ({ author: { login: "bo" }, body, state,
+  submittedAt: state === "PENDING" ? null : `2026-02-${String(day).padStart(2, "0")}T10:00:00Z`, createdAt: `2026-01-01T10:00:00Z`, url: `https://x/r${day}`,
+  isMinimized: hidden, comments: { totalCount: threads } });
+const talking = (pull, fails = "") => {
+  app.calls = [];
+  app.exec = async (cmd, args) => {
+    app.calls.push([cmd, ...args]);
+    return pull === undefined ? { code: 1, stdout: "", stderr: fails } : { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: pull } } }), stderr: "" };
+  };
+};
+
+test("a pull request's reviews join its comments oldest first, a pending one is left out", async () => {
+  talking({ url: "https://x/pull/3", comments: { totalCount: 35, nodes: [comment(5, { body: "last" }), comment(2, { body: "gone", hidden: true })] },
+    reviews: { totalCount: 5, nodes: [review(3, "APPROVED"), review(4, "CHANGES_REQUESTED", { threads: 2 }), review(6, "PENDING"), review(1, "COMMENTED", { hidden: true })] },
+    reviewThreads: { totalCount: 4 } });
+  const read = await data.fetchPullConversation("me/a", "/a", null, 3);
+  assert.deepEqual(read.entries.map(e => [e.kind, e.verb, e.tone, e.onCode, e.body]), [
+    ["review", "approved", "done", 0, "r3"], ["review", "requested changes", "blocked", 2, "r4"], ["comment", "commented", null, 0, "last"]]);
+  assert.equal(read.entries[0].at, Date.parse("2026-02-03T10:00:00Z"));
+  assert.equal(read.hidden, 2);
+  assert.equal(read.earlier, (35 - 2) + (5 - 4));
+  assert.equal(read.url, "https://x/pull/3");
+  assert.match(app.calls[0].find(a => a.startsWith("query=")), /pullRequest\(number:3\)\{url comments\(last:30\)/);
+});
+
+test("threads counts the code review threads", async () => {
+  talking({ url: "u", comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 7 } });
+  assert.equal((await data.fetchPullConversation("me/a", "/a", null, 1)).threads, 7);
+  talking(null);
+  await assert.rejects(data.fetchPullConversation("me/a", "/a", null, 1), /GitHub returned no conversation/);
+});
+
+test("a bad number throws before gh runs", async () => {
+  talking({});
+  for (const bad of [0, -1, 1.5, "7", NaN]) await assert.rejects(data.fetchPullConversation("me/a", "/a", null, bad), /bad number/, String(bad));
+  assert.equal(app.calls.length, 0);
+});
+
+test("an issue's entries carry the same fields as a pull request's comments", async () => {
+  answering(conversation({ comments: [comment(2)] }));
+  const [e] = (await data.fetchConversation("me/a", "/a", null, 3)).entries;
+  assert.deepEqual([e.kind, e.verb, e.tone, e.onCode], ["comment", "commented", null, 0]);
+});
+
+// ---- CI: the runs of GitHub Actions ----
+
+const restRun = (id, more = {}) => ({ id, name: "CI", workflow_id: 7, path: ".github/workflows/ci.yml", head_branch: "main", event: "push",
+  status: "completed", conclusion: "success", pull_requests: [], head_repository: { full_name: "me/a" },
+  created_at: `2026-04-${String(id).padStart(2, "0")}T10:00:00Z`, html_url: `https://github.com/me/a/actions/runs/${id}`, ...more });
+const running = (reply) => {
+  app.calls = [];
+  app.exec = async (cmd, args, { cwd, on } = {}) => { app.calls.push(Object.assign([cmd, ...args], { cwd, on })); return reply; };
+};
+const answers = workflow_runs => running({ code: 0, stderr: "", stdout: JSON.stringify({ total_count: 250, workflow_runs }) });
+
+test("fetchRuns reads one GET page with --hostname and no -f, -F, -X or --method", async () => {
+  answers([restRun(3), restRun(2, { conclusion: "failure" })]);
+  const read = await data.fetchRuns("git.example.com/o/n", "/a", "vps");
+  assert.equal(app.calls.length, 1);
+  assert.deepEqual([...app.calls[0]], ["gh", "api", "--hostname", "git.example.com", "repos/o/n/actions/runs?per_page=100"]);
+  assert.equal(app.calls[0].on, "vps");
+  for (const flag of ["-f", "-F", "-X", "--method"]) assert.ok(!app.calls[0].includes(flag), flag);
+  assert.equal(read.total, 250);
+  assert.deepEqual(read.runs[1], { id: 2, name: "CI", workflowId: 7, workflow: "CI", branch: "main", event: "push", pull: false, pr: null,
+    from: "me/a", state: "failing", at: Date.parse("2026-04-02T10:00:00Z"), url: "https://github.com/me/a/actions/runs/2" });
+});
+
+test("a run with name null is named by its file, else \"Workflow\"", async () => {
+  answers([restRun(1, { name: null }), restRun(2, { name: null, path: undefined }), restRun(3, { name: "" })]);
+  const { runs } = await data.fetchRuns("me/a", "/a", null);
+  assert.deepEqual(runs.map(r => [r.name, r.workflow]), [[null, "ci.yml"], [null, "Workflow"], ["", "ci.yml"]]);
+});
+
+test("a run's state and whether it is a pull request's", async () => {
+  answers([restRun(1, { status: "in_progress", conclusion: null }), restRun(2, { conclusion: "timed_out" }), restRun(3, { conclusion: "cancelled" }),
+    restRun(4, { event: "pull_request_target", pull_requests: [{ number: 12 }], head_repository: null }), restRun(5, { head_branch: "refs/pull/9/head", event: "dynamic" })]);
+  const { runs } = await data.fetchRuns("me/a", "/a", null);
+  assert.deepEqual(runs.map(r => [r.state, r.pull, r.pr, r.from]), [["running", false, null, "me/a"], ["failing", false, null, "me/a"], ["other", false, null, "me/a"],
+    ["passed", true, 12, null], ["passed", true, null, "me/a"]]);
+});
+
+test("Actions off (404) is no runs; a 403 throws", async () => {
+  running({ code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" });
+  assert.deepEqual(await data.fetchRuns("me/a", "/a", null), { runs: [], total: 0 });
+  running({ code: 1, stdout: "", stderr: "gh: Resource not accessible (HTTP 403)" });
+  await assert.rejects(data.fetchRuns("me/a", "/a", null), /HTTP 403/);
+  running({ code: 4, stdout: "", stderr: "" });
+  await assert.rejects(data.fetchRuns("me/a", "/a", null), /gh exited 4/);
+  running({ code: 0, stdout: "{}", stderr: "" });
+  await assert.rejects(data.fetchRuns("me/a", "/a", null), /no workflow runs/);
+});
+
+const board = async list => data.runBoard((await (answers(list), data.fetchRuns("me/a", "/a", null))).runs);
+
+test("a pull request's run and a branch of the same name never share a row", async () => {
+  const groups = await board([restRun(1, { conclusion: "failure" }),
+    restRun(5, { event: "pull_request", pull_requests: [], head_repository: { full_name: "fork/a" } })]);
+  assert.deepEqual(groups.map(g => [g.id, g.title, g.issues.map(r => r.last.id)]), [["failing", "Failing", [1]], ["pulls", "Pull requests", [5]]]);
+});
+
+test("two workflows with one name stay apart, and a row keeps its older runs newest first", async () => {
+  const groups = await board([restRun(1), restRun(2, { workflow_id: 8 }), restRun(4), restRun(3)]);
+  assert.deepEqual(groups.map(g => g.id), ["passed"]);
+  const rows = groups[0].issues;
+  assert.deepEqual(rows.map(r => [r.last.id, r.history.map(h => h.id), r.number === r.key]), [[4, [3, 1], true], [2, [], true]]);
+});
+
+test("groups come in order, empty ones left out", async () => {
+  const groups = await board([restRun(1, { head_branch: "a", conclusion: "cancelled" }), restRun(2, { head_branch: "b", status: "queued", conclusion: null }),
+    restRun(3, { head_branch: "c", conclusion: "failure" }), restRun(4, { head_branch: "d" })]);
+  assert.deepEqual(groups.map(g => g.id), ["failing", "running", "passed", "other"]);
+});
+
+test("searching runs never throws on a run with no name and #12 finds the pull request's row", async () => {
+  const groups = await board([restRun(1, { name: null, path: undefined, head_branch: "Feature-X" }),
+    restRun(2, { event: "pull_request", pull_requests: [{ number: 12 }], head_branch: "topic" }),
+    restRun(3, { event: "pull_request", pull_requests: [{ number: 123 }], head_branch: "other" })]);
+  const rows = groups.flatMap(g => g.issues);
+  assert.deepEqual(data.searchRuns(rows, "#12").map(r => r.last.id), [2]);
+  assert.deepEqual(data.searchRuns(rows, "feature workflow").map(r => r.last.id), [1]);
+  assert.deepEqual(data.searchRuns(rows, "PUSH").map(r => r.last.id), [1]);
+  assert.deepEqual(data.searchRuns(rows, "  ").length, 3);
+});
+
+test("a run of the shown repository gives host/owner/name; another repository's url or id gives null", () => {
+  const run = { id: 9, url: "https://git.example.com/Owner/Repo.x/actions/runs/9?check=1" };
+  assert.equal(data.failureRepo(run, "git.example.com/Owner/Repo.x"), "git.example.com/Owner/Repo.x");
+  assert.equal(data.failureRepo(run, "GIT.example.com/Owner/Repo.x"), "git.example.com/Owner/Repo.x");
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/9" }, "me/a"), "github.com/me/a");
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/b/actions/runs/9" }, "me/a"), null);
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/10" }, "me/a"), null);
+  assert.equal(data.failureRepo({ id: 9, url: "https://git.example.com/me/a/actions/runs/9" }, "me/a"), null);
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/9" }, "git.example.com/me/a"), null);
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/90" }, "me/a"), null);
+  assert.equal(data.failureRepo({ id: 9 }, "me/a"), null);
+  // Owner and name differ only in case: still the shown repository, written as the run's address writes it.
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/Me/A/actions/runs/9" }, "me/a"), "github.com/Me/A");
+});

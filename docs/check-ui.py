@@ -44,6 +44,10 @@ COLOR_FILES = {
 }
 NO_COLOR = "#00000000"
 
+# Libraries kept as their authors ship them, with their license beside them: no text of theirs is a
+# mod's own, so none is checked. Every other file of the mod still is.
+VENDORED = {"file-editor/pele.js"}
+
 # "Icons": the characters that are not to be icons, and what is.
 CHROME = "mods/workspace-chrome/"
 ICONS = {
@@ -57,7 +61,7 @@ ICONS = {
 
 # "Wording": the names that keep their capitals. A word with a capital or a digit after its first
 # letter (GitHub, SQL, P0) counts as a name too.
-NAMES = """Agent Usage|Agents Sidebar|Back and Forward|Database Explorer|File Editor|File Explorer|Git Diff|Git Panel
+NAMES = """Agent Usage|Agents Sidebar|Back and Forward|Containers|Database Explorer|File Editor|File Explorer|Git Diff|Git Panel
 Go To|Go to File|Hide Names|Holiday Goodies|Machine Stats|Power Tools Settings|Power Tools|Project Search|Quick Actions
 Spaces Sidebar|Spotify Mini|Git|VS Code|Visual Studio Code|Finder|Trash|Recycle Bin|Docker Compose|Docker|Claude Code
 Claude|Codex|Copilot|Spotify|Herdr|Markdown|Pi|Agy|Antigravity|Mistral Vibe|Mistral|Gemini|Pro Lite|AI Credits|Adminer
@@ -65,7 +69,7 @@ Mailpit|Anthropic|Keybinds|Mac|Windows|Linux|Node.js|Python|Geist Mono|JetBrains
 Option|Shift|Page Up|Page Down""".replace("\n", "|").split("|")
 NAME = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(NAMES, key=len, reverse=True))) + r")\b")
 # These are common words too: "Back to Files" names a panel, "Add Files" is Title Case.
-PLACE = re.compile(r"(\b(?:in|to|the|from|and|Open|Show|Hide)|[,→]) (?:Files|Search|Issues|Databases|Spaces|Features|Settings)\b")
+PLACE = re.compile(r"(\b(?:in|to|the|from|and|Open|Show|Hide)|[,→]) (?:Files|Search|Issues|Databases|Containers|Spaces|Features|Settings)\b")
 
 # Where a text is a label for sure: these properties, and these calls, which are the builders of
 # controls.js and the mods' own helpers. A capital inside it is then enough. Any other text counts as
@@ -309,6 +313,8 @@ def check(root=ROOT, mods=()):
     found = defaultdict(list)
     for mod in chosen:
         for path in sorted(folders[mod].glob("*.js")):
+            if f"{mod}/{path.name}" in VENDORED:
+                continue
             src, file = path.read_text(encoding="utf-8"), f"{mod}/{path.name}"
             for f in findings(src):
                 colors = COLOR_FILES.get(file, ())

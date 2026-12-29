@@ -1,12 +1,13 @@
 # Issues
 
-The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Start an agent on one, or copy it for an agent, without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes to GitHub only what you change in an unfolded issue: its priority, its labels, and its title and description.
+The open GitHub issues of the project you are in, in the right panel: what is ready to start, what waits on what, and what each one says. Start an agent on one, or copy it for an agent, without opening a browser. The panel reads with [`gh`](https://cli.github.com), which must be installed and signed in (`gh auth login`). It writes to GitHub only what you change in an unfolded issue: its priority, its labels, and its title and description. Its open pull requests and its latest workflow runs are on two more tabs, to read.
 
 ![The Issues panel grouped by what is ready to start and what waits, beside an agent at work](images/issues.webp)
 
 *The Flow view. The issues and names in the pictures are made up.*
 
 - **Open it** with **Issues** (the dot in a circle), after Git on the Power Tools tab bar. The same button closes it. No button? Check that **Issues** is on in [Power Tools Settings → Features](powertools-settings.md).
+- **In a window.** **Pop Out: Issues** in the command palette (Cmd+Alt+I on macOS, Alt+Shift+I on Windows and Linux) opens the issues of the focused terminal's project in a movable window, and the same command closes it.
 - **The project.** The panel follows the active tab's terminal to its repository, on this computer or another machine. With the editor or a diff focused, it keeps the repository of the tab's terminal. A repository on another GitHub host is read from that host, which `gh` must be signed in to, and shows as `host/owner/name`.
 - **Group by:**
 
@@ -24,10 +25,34 @@ The open GitHub issues of the project you are in, in the right panel: what is re
 - **What waits on what:** after `waits on` are the issues that must be done first, and after `blocks` the ones that wait on this one. `parent #12` and `sub 1/3` are GitHub's sub-issues. Click a number to go to that issue in the list. One that is not in it opens on GitHub, and so does one of another repository, shown as `owner/name#12`. A number that opens on GitHub ends with ↗.
 - **Connected pull requests:** after `PR` is each open pull request that says it closes the issue ("Closes #12" in its description, or linked on GitHub), with what it needs most: `draft`, `checks fail`, `changes requested`, `checks running`, `approved`, `needs review`, `checks pass` or `open`. Click its number to open it on GitHub. Merged and closed pull requests are not shown.
 - **Read an issue:** click it to unfold its description under it, with its whole title, who opened it and when, how many comments it has, and its pull requests with their titles.
+- **Its conversation** is under the description: the last 30 comments, oldest first, each with who wrote it and when. A long one is folded: **Show more** unfolds it. Hidden comments and earlier ones are counted, with a link to GitHub. It is read when you unfold the issue and again when the issue changes, and is never kept on disk. If the read fails, the card says why, with **Retry**. An agent doesn't get the comments: **Start agent** and **Copy for agent** take the issue alone.
 - **Start agent** starts an agent on an unfolded issue: see below.
 - **Copy for agent** copies an unfolded issue's title, description and URL, ready to paste into an agent's prompt. Characters that a terminal would act on are left out, and so are HTML comments and characters that draw nothing. An issue written by someone outside the repository asks first, as **Start agent** does: it shows the text as plain text, and **Copy anyway** copies it. On a public repository anyone can write an issue: read one from a stranger before an agent does.
 - **Open on GitHub** shows it in the browser.
 - **Right-click an issue,** or press `M` on its row, for a menu, without unfolding it: Start, Copy for agent, Open on GitHub, Copy link, Copy number (`#12`), Edit labels… and Edit… (its title and description). The two edits unfold the issue and open its fields.
+
+## Pull requests
+
+**PRs** in the switch at the top of the panel, beside **Issues**, lists the project's open pull requests. It is read-only: nothing here writes to GitHub, and a pull request never reaches an agent (no **Start agent**, no **Copy for agent**, no right-click menu).
+
+- **Groups** are by what a pull request needs most: Checks fail, Changes requested, Checks running, Approved, Needs review, Checks pass and Open, then Drafts last, since a draft's checks are not what to look at. Empty groups are left out, and in a group the last changed comes first. There is no **Group by** here. The line above the list counts the open pull requests and how many are in Checks fail (`12 open PRs · 2 failing`; a draft with failing checks is in Drafts and is not counted). Up to 200 are read, the last changed first; with more it says so ("200 of 240 open PRs").
+- **A row** is one line: its number, its title and how long ago it changed, with a line under it for its state, its author, its branch and its labels.
+- **Unfold** a row to read it: who opened it, its branch and when it changed, **Open on GitHub**, the issues it closes, its checks (the first 100 of the last commit, failed ones first; click one to open it on GitHub), its description and its conversation. Under **Closes**, an issue that is in the Issues list goes to it there, and any other, or one of another repository, opens on GitHub.
+- **Its conversation** is as an issue's, with the submitted reviews among the comments: who approved, who asked for changes, who only commented. A review with no text shows only that. The comments on the code are not shown: their threads are counted, with a link to the files on GitHub.
+- **Search** matches the title, `#12`, `@author` (the one who opened it), the labels and the branch.
+- **Keys:** the ones of the list below that need no issue's text still work (arrows, Enter, Space, `/`, `O`, `R`, Escape, Tab). `G`, `S`, `C` and `M` do nothing on this tab.
+- **When it reads:** only the tab in front is read, with the same rules as the issues (below). Each tab keeps its own last repositories, so going back to one shows its list at once, and it is read again when older than a minute. Changing tab clears the search and folds what was unfolded. What was last in front is remembered.
+
+## Actions
+
+**Actions** in the switch, after **PRs**, shows the latest runs of the project's GitHub Actions workflows, as a board. It is read-only and only for GitHub: nothing here writes, and a run never reaches an agent (no **Start agent**, no **Copy for agent**, no right-click menu).
+
+- **A row** is one workflow on one branch: a mark for its last run (a cross, a check, a dot while it runs or a dash for the rest), the workflow's name, and under it the branch, the event that started it and how long ago. The runs of a pull request have rows of their own, shown by its number (`#12`), apart from the branch of the same name.
+- **Groups** are by the state of each row's last run: Failing, Running, Passed and Other, then Pull requests, which starts folded. Empty groups are left out and in a group the newest comes first. There is no **Group by** here. The line above the list counts the workflows and how many are failing and running (`6 workflows · 1 failing · 2 running`, leaving out what is in Pull requests). The last 100 runs are read: with more, it says so ("last 100 of 340 runs"), and an older workflow may have no row.
+- **Unfold** a row to read it: **Show failed jobs…** (only when the last run failed), **Open on GitHub**, and the runs before the last one on that branch, each with its event and age. Click one to open it on GitHub. **Show failed jobs…** opens the Git panel's window of the failed jobs and their logs, when the Git panel is installed. Otherwise, or when the run is not of the shown repository, it opens the run on GitHub.
+- **Search** matches the workflow, the branch and the event, all the words typed. `#12` is the pull request 12.
+- **Keys:** arrows, Enter, Space, `/`, `R`, Escape and Tab work as in the lists above, and `O` opens the last run on GitHub. `G`, `S`, `C` and `M` do nothing on this tab.
+- **When it reads:** as the pull requests do: only the tab in front, while the panel is on screen, kept per repository and read again when older than a minute.
 
 ## Start an agent on an issue
 
@@ -56,7 +81,7 @@ A change shows at once, and the panel then reads GitHub again. Nothing else is w
 
 ## Keys
 
-With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
+With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the **Issues | PRs | Actions** switch, the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
 
 | Key | |
 |---|---|
@@ -78,7 +103,7 @@ While it is on screen and Herdr is the active app: every five minutes, when you 
 
 After changing a project's remote, refresh once from any folder in the checkout. This updates all its folders on that machine. Until then the panel keeps reading the old repository.
 
-Up to 500 open issues are read, the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500. That line also counts the issues in progress, the blocked ones and, in a repository with priority labels, the ones without a priority.
+On the Issues tab up to 500 open issues are read, the last changed first. With more, the line above the list says so ("500 of 812 open"), and the views and the search cover those 500. That line also counts the issues in progress, the blocked ones and, in a repository with priority labels, the ones without a priority.
 
 To do without it, turn **Issues** off in [Power Tools Settings → Features](powertools-settings.md).
 

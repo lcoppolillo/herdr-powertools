@@ -106,8 +106,9 @@ export default class Tabs extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "toggle-git") this.togglePanel("changes", cx, "git-panel");
-        // names: Databases, as Git: nothing while Database Explorer is switched off or not installed (its block is hidden then).
+        // names: Databases and Containers, as Git: nothing while one is switched off or not installed (its block is hidden then).
         else if (command === "toggle-database") { if (shared("powertools.features")?.database_explorer !== false) this.togglePanel("database", cx, "database-explorer"); }
+        else if (command === "toggle-containers") { if (shared("powertools.features")?.containers !== false) this.togglePanel("containers", cx, "containers"); }
         else if (this.hasEditor && (command === "toggle-editor" || command === "open-editor")) this.editorAction(focused()?.tab, command);
       }
     });
@@ -361,9 +362,11 @@ export default class Tabs extends View {
           .text_color(t.foreground).when(i === this.menu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click(() => pick(tab))
           .child(div().size(14).flex_none().when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))))
-          .child(div().flex_1().min_w(0).truncate().when(Boolean(tab.active), el => el.text_color(t.accent)).child(name))
+          .child(div().flex_1().min_w(0).truncate().child(name))
           .when(tab.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-          .when(tab.status === "blocked" || tab.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[tab.status])));
+          .when(tab.status === "blocked" || tab.status === "done", el => el.child(div().size(6).rounded(3).flex_none().bg(t[tab.status])))
+          // names: the check stays on the active tab while the arrow keys move the highlight.
+          .when(Boolean(tab.active), el => el.child(svg("mods/workspace-chrome/check.svg").size(12).flex_none().text_color(t.accent)));
       }));
   }
 

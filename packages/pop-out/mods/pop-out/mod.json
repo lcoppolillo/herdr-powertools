@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "Pop Out",
+  "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" },
+  "palette": [
+    { "title": "Pop Out: What Is in Front", "command": "pop-out.toggle", "group": "Pop Out", "words": "window float floating detach bigger large panel editor files git issues" },
+    { "title": "Pop Out: Editor", "command": "pop-out.editor", "group": "Pop Out", "words": "window float floating detach editor file" },
+    { "title": "Pop Out: Files", "command": "pop-out.files", "group": "Pop Out", "words": "window float floating detach files explorer tree" },
+    { "title": "Pop Out: Git", "command": "pop-out.git", "group": "Pop Out", "words": "window float floating detach git changes commits graph" },
+    { "title": "Pop Out: Issues", "command": "pop-out.issues", "group": "Pop Out", "words": "window float floating detach issues github" }
+  ]
+}

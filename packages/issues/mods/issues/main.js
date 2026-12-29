@@ -6,11 +6,14 @@
 //   due()       on a timer: reads again when the folder changed, every few minutes while shown,
 //               and soon after a commit, merge, pull or push moves the repository's branches
 //   listKey()   the keys of the list, while the panel has the keyboard
-//   draw()      the header, Group by and the search field, a one-line summary, and the grouped list
+//   draw()      the header with its tabs, Group by (issues only) and the search field, a one-line
+//               summary, and the grouped list
 //
 // Switching projects is instant for a folder seen before: which repository a folder belongs to is
 // remembered (the refresh button looks it up again), and the last few repositories' issues are kept
-// and shown at once while GitHub is read again in the background.
+// and shown at once while GitHub is read again in the background. A second tab lists the open pull
+// requests the same way, each tab with its own kept list; only the tab in front is read. A pull
+// request's card is read-only, and nothing of a pull request reaches an agent.
 //
 // The panel writes to GitHub only when asked to in an unfolded card: its labels (priority among
 // them), and its title and body (data.js). A label the repository lacks is made only after a yes.
@@ -20,8 +23,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
-import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify } from "herdr";
-import { repoOf, fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
+import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify, readTextFile, appHome } from "herdr";
+import { repoOf, fetchIssues, fetchPulls, fetchRuns, runBoard, searchRuns, failureRepo, fetchConversation, fetchPullConversation, searchPulls, pullGroups, foldText, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, addListed, addPriority, removeLabel, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
 import Menu, { token, waiting, take } from "./menu.js";
@@ -35,7 +38,11 @@ const KEEP_REPOS = 6;          // repositories whose issues are kept between swi
 const KEEP_PLACES = 60;        // folders whose repository is remembered
 const KEEP_REFS = 20;          // checkouts whose branches are remembered, to see them move
 const KEEP_VIEWS = 60;         // repositories whose chosen view is remembered
-const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept issues may take (the store refuses a value over 1 MiB)
+const KEEP_TALKS = 100;        // conversations kept in memory (never in the store)
+const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes a kept list may take once JSON-encoded, as the store counts it (it refuses over 1 MiB)
+const TABS = ["issues", "pulls", "actions"];
+// The store key of each tab's kept list.
+const LIST_KEY = { issues: "cache", pulls: "pulls", actions: "runs" };
 const CAPTION = 46;            // width of "Priority" and "Labels" in a card, so that what follows them lines up
 const AGE = 24;                // width of a row's age ("13h", "3mo"), so that every title ends at the same place
 const INSET = 8;               // where an issue starts: at its group heading's fold mark, not set in under the title
@@ -67,6 +74,20 @@ function bytes(text) {
     else n += 3;
   }
   return n;
+}
+
+// A kept list (`source()` → entry, oldest first) in the store: the oldest repositories go while there are
+// too many, or while the text takes too much. The store counts a value JSON-encoded, quotes and
+// backslashes included, so that is what is measured. If not even one fits, nothing is kept.
+function saveKept(name, map) {
+  while (map.size > KEEP_REPOS) map.delete(map.keys().next().value);
+  const size = text => bytes(JSON.stringify(text));
+  let text = JSON.stringify([...map]);
+  while (size(text) > KEEP_BYTES && map.size > 1) {
+    map.delete(map.keys().next().value);
+    text = JSON.stringify([...map]);
+  }
+  store(name, size(text) > KEEP_BYTES ? "[]" : text);
 }
 
 // Where a repository's issues were read: each machine has its own `gh` login, which may see other
@@ -143,6 +164,10 @@ export default class Issues extends View {
   init(_props, cx) {
     // Opened by itself as a popup: an issue's right-click menu (menu.js). It reads nothing and keeps nothing.
     if (props()?.menu) { this.other = new Menu(); this.other.init(cx); this.refocus = props().refocus === true; return; }
+    // Props { root, on } pin the folder shown, whatever has the focus: for a window (pop-out). Read
+    // here and kept: after an `await`, `props()` may answer for another copy, the one that drew last.
+    const p = props();
+    this.pin = typeof p?.root === "string" ? { cwd: p.root, on: p.on ?? null } : null;
     // This panel's name for what its menu asks of it (`act`).
     this.panelId = token();
     // Repository → the view chosen for it. `view` is the shown repository's (null: none chosen), and
@@ -150,12 +175,19 @@ export default class Issues extends View {
     // the shown repository has priority labels.
     this.views = load("views", {}); this.view = null; this.start = null; this.ranked = false;
     try { this.collapsed = new Set(JSON.parse(localStorage.getItem("collapsed") ?? "[]")); } catch { this.collapsed = new Set(); }
+    // The tab in front, and what each tab lists: the shown repository's issues and open pull requests.
+    const tab = load("tab");
+    this.tab = TABS.includes(tab) ? tab : "issues";
+    this.pulls = []; this.pullsTotal = 0; this.runs = []; this.runsTotal = 0;
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     // The last repository shown and its machine: what is typed and unfolded is theirs (`show`).
     this.last = { repo: null, on: null };
     // `error`: what failed. `none`: why there is no repository when nothing did ("No folder").
     this.loading = false; this.error = null; this.none = null; this.fetched = 0; this.flash = null; this.copied = null;
     this.expanded = new Set();
+    // Unfolded issues' conversations, in memory only (never in the store), by id(): { updated, read?, error?,
+    // loading, turn }, each good for the issue's `updated` it was read for. `more`: comments unfolded with Show more.
+    this.talks = new Map(); this.more = new Set(); this.talkTurn = 0;
     // Writes to GitHub: an issue being saved (`id()` → "priority" | "labels" | "edit"), kept
     // across repositories so coming back can't start a second one; the last failure per issue of
     // the shown repository; and the issues whose title and
@@ -181,11 +213,18 @@ export default class Issues extends View {
     // ranked, total }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
+    // The same for pull requests: source() → { pulls, fetched, total }.
+    this.keptPulls = new Map(load("pulls", []));
+    // And the latest workflow runs: source() → { runs, fetched, total }.
+    this.keptRuns = new Map(load("runs", []));
+    this.lists = { issues: this.cache, pulls: this.keptPulls, actions: this.keptRuns };
     // Checkout (`{root, on}`) → its branches as last read, the last looked at last.
     this.refs = new Map();
-    // Reads are numbered as they begin: the last one kept for each source() (`newest`), so that a
-    // slow one never replaces a later one's issues. `owed`: a read was given up out of sight.
-    this.turn = 0; this.newest = new Map(); this.owed = false; this.total = 0;
+    // Reads are numbered as they begin: the last one kept for each source() of each list (`newest`,
+    // `newestPulls`), so that a slow one never replaces a later one's issues. `owed`: a read was given up out of sight.
+    this.turn = 0; this.newest = new Map(); this.newestPulls = new Map(); this.newestRuns = new Map(); this.owed = false; this.total = 0;
+    // How the last read of each tab's list ended: source() → { turn, error }, error null when it was read.
+    this.ends = Object.fromEntries(TABS.map(tab => [tab, new Map()]));
     this.scroll = ScrollHandle.new(); this.drawn = false;
     // The keyboard: the panel's own handle, and the row the keys act on ({ group, number }, number
     // null for a group's header). That row tracks the handle, and keys go up from it to the panel.
@@ -233,18 +272,23 @@ export default class Issues extends View {
     cx.notify();
   }
 
-  // Turned on, on screen, and Herdr the active app.
+  // The folder and machine shown: the pinned ones, else those of the focused terminal.
+  where() { return this.pin ?? location(); }
+
+  // Turned on, on screen, and Herdr the active app. A window pinned to a folder is on screen as long
+  // as it is open: its block is in no layout.
   shown() {
-    return enabled() && window()?.visible !== false && window()?.active !== false && shownInLayout(layout()) !== false;
+    return enabled() && window()?.visible !== false && window()?.active !== false && (Boolean(this.pin) || shownInLayout(layout()) !== false);
   }
 
   // Otherwise the panel runs nothing, not even for a new folder; `render` calls this once it is again.
   due(cx) {
     this.wasShown = this.shown();
     if (!this.wasShown) return this.peek(cx);
-    if (JSON.stringify(location()) !== this.key) return this.refresh(cx);
+    if (JSON.stringify(this.where()) !== this.key) return this.refresh(cx);
     if (this.owed || Date.now() - this.fetched > EVERY) this.refresh(cx);
     if (this.labelsOwed && this.repo) { this.labelsOwed = false; if (this.expanded.size) this.loadLabels(cx); }
+    this.talkShown(cx);
     this.checkRefs(cx);
   }
 
@@ -253,7 +297,7 @@ export default class Issues extends View {
   // shows meanwhile. The folder isn't noted as looked at, so it is read once the panel may.
   peek(cx) {
     if (this.key !== null || this.repo || !enabled()) return;
-    const { cwd, on } = location(), place = this.places[JSON.stringify({ cwd, on })];
+    const { cwd, on } = this.where(), place = this.places[JSON.stringify({ cwd, on })];
     if (!place?.repo || !this.kept(place.repo, on)) return;
     this.show(place.repo, place.root, on);
     cx.notify();
@@ -275,7 +319,7 @@ export default class Issues extends View {
           await cx.sleep(SETTLE);
           // Hidden or on another project meanwhile: not noted, so found again once this one shows.
           if (!this.shown()) { this.wasShown = false; return; }
-          if (JSON.stringify(location()) !== this.key || JSON.stringify({ root: this.root, on: this.on }) !== at) return;
+          if (JSON.stringify(this.where()) !== this.key || JSON.stringify({ root: this.root, on: this.on }) !== at) return;
           this.reread(cx);
         }
         this.refs.delete(at);
@@ -291,7 +335,7 @@ export default class Issues extends View {
 
   refresh(cx, force = false) {
     if (!enabled()) return;
-    const { cwd, on } = location(), key = JSON.stringify({ cwd, on });
+    const { cwd, on } = this.where(), key = JSON.stringify({ cwd, on });
     const moved = key !== this.key;
     if (this.loading && !moved && !force) return;
     this.key = key;
@@ -300,12 +344,17 @@ export default class Issues extends View {
     const place = force ? null : this.places[key];
     if (moved) this.show(place?.repo ?? null, place?.root ?? null, on);
     if (moved && place && Date.now() - this.fetched < FRESH) { this.ticket = null; this.loading = false; cx.notify(); return; }
+    let tab = this.tab;
     const ticket = this.ticket = {}, turn = ++this.turn;
     // Asked before each program: once the panel is out of sight a read goes no further, and is owed
     // for when it shows again. One asked for by hand is finished, unless Issues is turned off.
-    const go = () => enabled() && (force || this.shown());
+    // Once its list is being read (`reading`), an automatic read also stops when its tab is no longer in front.
+    let reading = false;
+    const go = () => enabled() && (force || (this.shown() && (!reading || this.tab === tab)));
     const stop = () => { if (this.ticket === ticket) { this.owed = true; this.wasShown = false; } };
     this.owed = false;
+    // ↻ reads the unfolded issues' conversations again too, once the list read ends (a read under way is dropped).
+    if (force) this.talks.clear();
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
       let root = place?.root, repo = place?.repo;
@@ -331,7 +380,7 @@ export default class Issues extends View {
               }
             }
             if (!found.repo) {
-              if (was && isDenied(found.error ?? "")) this.drop(source(was, on), turn);
+              if (was && isDenied(found.error ?? "")) for (const list of TABS) this.drop(source(was, on), turn, list);
               this.forget(key); this.show(null, root, on);
               this.error = /no git remotes/i.test(found.error ?? "") ? "This Git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
               return;
@@ -342,26 +391,43 @@ export default class Issues extends View {
           // The same repository from another checkout (a nested one, made since): watch that one's branches.
           if (repo !== this.repo) this.show(repo, root, on); else this.root = root;
         }
+        // The person may have switched tab while the repository was looked up: read the one in front.
+        tab = this.tab; reading = true;
         if (!go()) return stop();
-        const read = await fetchIssues(repo, root, on, go), fetched = Date.now();
+        const read = await (tab === "pulls" ? fetchPulls : tab === "actions" ? fetchRuns : fetchIssues)(repo, root, on, go), fetched = Date.now();
         if (!read) return stop();
-        const { issues, total, ranked } = read;
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
-        const from = source(repo, on);
-        if (turn <= (this.newest.get(from) ?? 0)) return;
-        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total);
-        // Shown whenever its repository is, also when the panel went to another one and came back meanwhile.
-        if (source(this.repo, this.on) !== from) return;
-        this.issues = issues; this.total = total; this.fetched = fetched; this.ranked = ranked;
-        if (this.ticket === ticket) this.error = null;   // a later read's error stays
-        this.startOn(ranked, issues);
-        if (force) this.labelsAgain(repo, on, cx);
+        const from = source(repo, on), newest = this.newestOf(tab);
+        if (turn <= (newest.get(from) ?? 0)) return;
+        newest.set(from, turn);
+        if (tab === "pulls") this.keepPulls(from, read.pulls, fetched, read.total); else if (tab === "actions") this.keepRuns(from, read.runs, fetched, read.total); else this.keep(from, read.issues, fetched, read.ranked, read.total);
+        this.ended(from, tab, turn, null);
+        // Shown whenever its repository is (also when the panel went to another one and came back meanwhile),
+        // and its tab is in front.
+        if (source(this.repo, this.on) !== from || this.tab !== tab) return;
+        this.fetched = fetched;
+        if (tab === "pulls") { this.pulls = read.pulls; this.pullsTotal = read.total; }
+        else if (tab === "actions") { this.runs = read.runs; this.runsTotal = read.total; }
+        else { this.issues = read.issues; this.total = read.total; this.ranked = read.ranked; }
+        this.error = this.errorOf(tab);   // a later read's error stays
+        if (tab === "issues") {
+          this.startOn(read.ranked, read.issues);
+          if (force) this.labelsAgain(repo, on, cx);
+        }
       } catch (e) {
         const error = String(e?.message ?? e);
-        const gone = isDenied(error) && this.drop(source(repo, on), turn);
-        if (gone || this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
+        if (!repo) {   // no list was read: what looks the repository up couldn't run
+          if (this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
+          return;
+        }
+        const from = source(repo, on);
+        if (isDenied(error)) this.drop(from, turn, tab);
+        // Shown only in front: another tab's error waits for it, and another repository's for that one.
+        if (this.ended(from, tab, turn, error) && this.here(repo, on) && this.tab === tab) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
+        // Whatever the list did (it failed, or a later read overtook it): unfolded issues that moved, or that ↻ cleared.
+        this.talkShown(cx);
         cx.notify();
       }
     });
@@ -384,12 +450,37 @@ export default class Issues extends View {
       }
       this.last = { repo, on };
     }
-    const kept = repo ? this.kept(repo, on) : null;
+    const kept = repo ? this.kept(repo, on, "issues") : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked, kept.issues);
-    this.repo = repo; this.root = root; this.on = on; this.error = null; this.none = null;
-    this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
-    this.total = kept?.total ?? 0; this.ranked = Boolean(kept?.ranked);
+    this.repo = repo; this.root = root; this.on = on; this.error = this.errorOf(this.tab); this.none = null;
+    this.loadKept();
+  }
+
+  // What both tabs list, and when the one in front was read, from the kept lists of the shown repository.
+  loadKept() {
+    const { repo, on } = this, issues = repo ? this.kept(repo, on, "issues") : null, pulls = repo ? this.kept(repo, on, "pulls") : null, actions = repo ? this.kept(repo, on, "actions") : null;
+    this.issues = issues?.issues ?? []; this.total = issues?.total ?? 0; this.ranked = Boolean(issues?.ranked);
+    // A first read that ended while another tab was in front settled no view: settle it from what was kept.
+    if (issues) this.startOn(issues.ranked, issues.issues);
+    this.pulls = pulls?.pulls ?? []; this.pullsTotal = pulls?.total ?? 0;
+    this.runs = actions?.runs ?? []; this.runsTotal = actions?.total ?? 0;
+    this.fetched = ({ issues, pulls, actions })[this.tab]?.fetched ?? 0;
+  }
+
+  // Issues or PRs: the kept list of the tab shows at once, and an old or missing one is read (only while
+  // shown). What was typed and unfolded is the other tab's: its numbers and groups mean other things.
+  setTab(tab, cx) {
+    if (!TABS.includes(tab) || tab === this.tab) return;
+    if (this.repo) this.error = this.errorOf(tab);
+    this.tab = tab;
+    store("tab", JSON.stringify(tab));
+    this.clearSearch(); this.expanded.clear(); this.cursor = null; this.flash = null; this.choosing = null; this.wary = null; this.menu = null;
+    // A read of the other tab may have ended meanwhile: its list is in the kept ones.
+    this.loadKept();
+    this.scroll.scroll_to_item(0);
+    if (this.repo && Date.now() - this.fetched > FRESH && this.shown()) this.reread(cx);
+    cx.notify();
   }
 
   // The view a repository has until one is chosen: Priority with priority labels, else Flow when an
@@ -413,9 +504,23 @@ export default class Issues extends View {
     store("places", JSON.stringify(this.places));
   }
 
-  kept(repo, on) {
-    return this.cache.get(source(repo, on));
+  // The kept list of a tab (the one in front unless said) for a repository on a machine.
+  kept(repo, on, tab = this.tab) {
+    return this.lists[tab].get(source(repo, on));
   }
+
+  // Note how a read of a tab's list ended (`error` null: it was read), unless a later one of the same
+  // list has ended already. True if it was noted.
+  ended(from, tab, turn, error) {
+    if (turn < (this.ends[tab].get(from)?.turn ?? 0)) return false;
+    this.ends[tab].set(from, { turn, error });
+    return true;
+  }
+
+  // Why the last read of a tab's list of the shown repository failed, until one succeeds.
+  errorOf(tab) { return this.ends[tab].get(source(this.repo, this.on))?.error ?? null; }
+
+  newestOf(tab) { return tab === "pulls" ? this.newestPulls : tab === "actions" ? this.newestRuns : this.newest; }
 
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
   keep(from, issues, fetched, ranked = this.cache.get(from)?.ranked, total = this.cache.get(from)?.total) {
@@ -424,24 +529,33 @@ export default class Issues extends View {
     this.saveCache();
   }
 
-  // GitHub refused a read: what was kept from before goes, also from the list. True if it was on screen.
-  drop(from, turn) {
-    if (turn <= (this.newest.get(from) ?? 0)) return false;   // a later read was let in
-    this.newest.set(from, turn);
-    if (this.cache.delete(from)) this.saveCache();
-    if (source(this.repo, this.on) !== from) return false;
-    this.issues = []; this.total = 0;
+  // The same for a repository's open pull requests, in a list of their own.
+  keepPulls(from, pulls, fetched, total) {
+    this.keptPulls.delete(from);
+    this.keptPulls.set(from, { pulls, fetched, total });
+    this.saveCache("pulls");
+  }
+
+  // The same for a repository's latest workflow runs.
+  keepRuns(from, runs, fetched, total) {
+    this.keptRuns.delete(from);
+    this.keptRuns.set(from, { runs, fetched, total });
+    this.saveCache("actions");
+  }
+
+  // GitHub refused a read: what was kept from before goes, from that tab's list only. True if it was on screen.
+  drop(from, turn, tab = "issues") {
+    const newest = this.newestOf(tab);
+    if (turn <= (newest.get(from) ?? 0)) return false;   // a later read was let in
+    newest.set(from, turn);
+    if (this.lists[tab].delete(from)) this.saveCache(tab);
+    if (source(this.repo, this.on) !== from || this.tab !== tab) return false;
+    if (tab === "pulls") { this.pulls = []; this.pullsTotal = 0; } else if (tab === "actions") { this.runs = []; this.runsTotal = 0; } else { this.issues = []; this.total = 0; }
     return true;
   }
 
-  saveCache() {
-    while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
-    let text = JSON.stringify([...this.cache]);
-    while (bytes(text) > KEEP_BYTES && this.cache.size > 1) {
-      this.cache.delete(this.cache.keys().next().value);
-      text = JSON.stringify([...this.cache]);
-    }
-    store("cache", bytes(text) > KEEP_BYTES ? "[]" : text);
+  saveCache(tab = "issues") {
+    saveKept(LIST_KEY[tab], this.lists[tab]);
   }
 
   setView(view, cx) {
@@ -459,6 +573,18 @@ export default class Issues extends View {
   // The groups folded now, as `view:group`: the saved ones, or a search's own.
   folded() {
     return this.query.value().trim() ? this.foldedInSearch : this.collapsed;
+  }
+
+  // A group's key among the folded ones: the view's for issues, the tab's own for pull requests and runs.
+  foldKey(group) {
+    return `${this.tab === "pulls" ? "pulls" : this.tab === "actions" ? "actions" : this.shownView}:${group}`;
+  }
+
+  // Is a group folded? The Actions tab's Pull requests start folded, so what is saved for them is the opposite:
+  // `actions:pulls:open`. A search starts every group unfolded, that group too.
+  isFolded(group) {
+    if (this.tab === "actions" && group === "pulls" && !this.query.value().trim()) return !this.collapsed.has("actions:pulls:open");
+    return this.folded().has(this.foldKey(group));
   }
 
   fold(k, on) {
@@ -498,9 +624,16 @@ export default class Issues extends View {
     return true;
   }
 
+  // What the search field says it searches, in the tab in front.
+  searchTip() {
+    return this.tab === "pulls" ? "Search titles, numbers, labels and branches (#12 for a number, @name for an author)"
+      : this.tab === "actions" ? "Search workflows, branches and events (#12 for a pull request)"
+      : "Search titles, numbers, labels and assignees (#12 for a number, @name for an assignee)";
+  }
+
   searchField(t) {
     return div().id("issues-search").flex_1().min_w(0)
-      .tooltip("Search titles, numbers, labels and assignees (#12 for a number, @name for an assignee)")
+      .tooltip(this.searchTip())
       .on_key_down((e, cx) => { if (this.searchKey(e.key, cx)) cx.stop_propagation(); })
       .child(C.filter(t, this.query, { clear: cx => { this.clearSearch(); this.searched(cx); this.query.focus(); } }));
   }
@@ -508,10 +641,13 @@ export default class Issues extends View {
   // What the list shows, top to bottom: { g } for a group's header and { g, i } for an issue. Their
   // places are the list's children, so an index here is one to scroll to.
   rows() {
-    const folded = this.folded(), out = [];
-    for (const g of grouped(this.shownView, search(this.issues, this.query.value()))) {
+    const out = [], text = this.query.value();
+    const groups = this.tab === "pulls" ? pullGroups(searchPulls(this.pulls, text))
+      : this.tab === "actions" ? runBoard(this.runs).map(g => ({ ...g, issues: searchRuns(g.issues, text) })).filter(g => g.issues.length)
+      : grouped(this.shownView, search(this.issues, text));
+    for (const g of groups) {
       out.push({ g });
-      if (!folded.has(`${this.shownView}:${g.id}`)) for (const i of g.issues) out.push({ g, i });
+      if (!this.isFolded(g.id)) for (const i of g.issues) out.push({ g, i });
     }
     return out;
   }
@@ -574,12 +710,14 @@ export default class Issues extends View {
     const m = e.modifiers ?? {};
     if (!this.handle.is_focused() || m.platform || m.control || m.alt) return;
     const key = HANGUL[e.key] ?? e.key, rows = this.rows(), at = this.at(rows), { g, i } = rows[at] ?? {};
-    const folded = g && this.folded().has(`${this.shownView}:${g.id}`), open = i && this.expanded.has(i.number);
+    const folded = g && this.isFolded(g.id), open = i && this.expanded.has(i.number);
+    // Nothing of a pull request or a run reaches an agent, so the keys that would are not bound on their tabs.
+    const pulls = this.tab !== "issues";
     const moving = ["up", "down", "left", "right", "home", "end"].includes(key);
     if (e.is_held && !moving) return cx.stop_propagation();   // once a press: no row of browser tabs
     if (key === "escape") this.leave();
     else if (key === "/") this.query.focus();
-    else if (key === "g") this.openMenu(cx);
+    else if (key === "g" && !pulls) this.openMenu(cx);
     else if (key === "r") this.refresh(cx, true);
     else if (!g) return;
     else if (key === "up" && at === 0) this.query.focus();
@@ -591,10 +729,10 @@ export default class Issues extends View {
       this.moveTo(rows, at);
       if (i) this.expand(i.number, cx); else this.toggle(g.id, cx);
     } else if (key === "left" && i) this.moveTo(rows, rows.findIndex(r => r.g === g));
-    else if (key === "s" && i) { if (!open) this.expand(i.number, cx); this.begin(i, cx); }   // its questions show in the card
-    else if (key === "c" && i) this.copyForAgent(i, cx);
-    else if (key === "o" && i) this.open(i.url, cx);
-    else if (key === "m" && i) { this.moveTo(rows, at); this.issueMenu(g, i, true); }
+    else if (key === "s" && i && !pulls) { if (!open) this.expand(i.number, cx); this.begin(i, cx); }   // its questions show in the card
+    else if (key === "c" && i && !pulls) this.copyForAgent(i, cx);
+    else if (key === "o" && i) this.open(this.tab === "actions" ? i.last.url : i.url, cx);
+    else if (key === "m" && i && !pulls) { this.moveTo(rows, at); this.issueMenu(g, i, true); }
     else if (!moving) return;
     cx.stop_propagation();
     cx.notify();
@@ -628,14 +766,20 @@ export default class Issues extends View {
   }
 
   toggle(group, cx) {
-    const k = `${this.shownView}:${group}`;
-    this.fold(k, !this.folded().has(k));
+    const closed = this.isFolded(group);
+    if (this.tab === "actions" && group === "pulls" && !this.query.value().trim()) this.fold("actions:pulls:open", closed);
+    else this.fold(this.foldKey(group), !closed);
     cx.notify();
   }
 
   expand(number, cx) {
     if (this.expanded.has(number)) { this.expanded.delete(number); this.stopAsking(number); this.stopStarting(number); } else this.expanded.add(number);
-    if (this.expanded.has(number)) this.loadLabels(cx);   // which priority labels the repository has
+    if (this.expanded.has(number)) {
+      this.loadLabels(cx);   // which priority labels the repository has
+      // Unfolded again after an error: try again.
+      const i = this.items().find(x => x.number === number);
+      if (i) this.talk(i, cx, true);
+    }
     cx.notify();
   }
 
@@ -644,6 +788,45 @@ export default class Issues extends View {
   reread(cx) {
     this.ticket = null; this.loading = false;
     this.refresh(cx);
+  }
+
+  // What the tab in front lists.
+  // On the Actions tab, the rows of its board: they have a `number` (their key) like an issue.
+  items() { return this.tab === "pulls" ? this.pulls : this.tab === "actions" ? runBoard(this.runs).flatMap(g => g.issues) : this.issues; }
+
+  // A conversation's key: an issue and a pull request of one number are different things.
+  talkKey(number, tab = this.tab) { return tab === "pulls" ? `pull ${this.id(number)}` : this.id(number); }
+
+  talkFor(i) { return i && this.repo ? this.talks.get(this.talkKey(i.number)) : undefined; }
+
+  // Read an issue's conversation, unless it is read or being read for the issue as it is now (its
+  // `updated`). An error is read again only when asked (`retry`: unfolded again, Retry). Only while
+  // shown, like every read: one unfolded out of sight is read once the panel shows (talkShown).
+  talk(i, cx, retry = false) {
+    if (!this.repo || !this.shown() || this.tab === "actions") return;   // a run has no conversation
+    const tab = this.tab, key = this.talkKey(i.number, tab), had = this.talks.get(key);
+    if (had?.updated === i.updated && (had.loading || !had.error || !retry)) return;
+    const turn = ++this.talkTurn, { repo, root, on } = this, updated = i.updated;
+    this.talks.delete(key);
+    this.talks.set(key, { updated, read: had?.read, loading: true, turn });
+    while (this.talks.size > KEEP_TALKS) this.talks.delete(this.talks.keys().next().value);
+    cx.spawn(async cx => {
+      let read = null, error = null;
+      try { read = await (tab === "pulls" ? fetchPullConversation : fetchConversation)(repo, root, on, i.number); } catch (e) { error = String(e?.message ?? e); }
+      // ↻ or a later read came meanwhile: this one is older than what they bring.
+      if (this.talks.get(key)?.turn !== turn) return;
+      this.talks.set(key, error ? { updated, error, loading: false, turn } : { updated, read, loading: false, turn });
+      cx.notify();
+    });
+  }
+
+  // The unfolded issues whose conversation isn't read for them as they are now (new, or `updated` moved).
+  talkShown(cx) {
+    if (!this.shown() || this.tab === "actions") return;
+    for (const number of this.expanded) {
+      const i = this.items().find(x => x.number === number);
+      if (i) this.talk(i, cx);
+    }
   }
 
   // An issue of a repository on a machine, as `saving` knows it.
@@ -665,7 +848,7 @@ export default class Issues extends View {
       return { ...next, ...classify(next.names, next.issueType ?? null), updated: Date.now() };
     });
     this.newest.set(from, ++this.turn);   // a read begun before this write doesn't know of it
-    if (this.here(repo, on)) { this.issues = edit(this.issues); this.keep(from, this.issues, this.fetched); return; }
+    if (this.here(repo, on)) { this.issues = edit(this.issues); this.keep(from, this.issues, this.tab === "issues" ? this.fetched : this.cache.get(from)?.fetched ?? 0); return; }
     const kept = this.cache.get(from);
     if (kept) this.keep(from, edit(kept.issues), 0);
   }
@@ -698,7 +881,8 @@ export default class Issues extends View {
   // shows again: by then the focused folder may be another, and nothing may run for it out of sight.
   readAgain(repo, on, cx) {
     const from = source(repo, on), kept = this.cache.get(from);
-    if (this.here(repo, on)) {
+    // The issues are read again by their tab; from the PRs tab they wait, marked old, for the way back.
+    if (this.here(repo, on) && this.tab === "issues") {
       if (this.shown()) return this.reread(cx);
       this.owed = true; this.wasShown = false;
     }
@@ -767,7 +951,7 @@ export default class Issues extends View {
 
   loadLabels(cx) {
     const repo = this.repo, root = this.root, on = this.on, from = source(repo, on), reading = {};
-    if (!repo || this.repoLabels.has(from)) return;
+    if (!repo || this.tab !== "issues" || this.repoLabels.has(from)) return;   // a pull request's card has no labels to set
     this.repoLabels.set(from, reading);
     // Forgotten or read again meanwhile (`labelsAgain`): what this read brings is old.
     const current = () => this.repoLabels.get(from) === reading;
@@ -1102,8 +1286,10 @@ export default class Issues extends View {
   // So does one of another repository, whose number may be some other issue's here. One the search
   // leaves out ends the search.
   jump({ number, url, elsewhere }, cx) {
-    if (elsewhere) return this.open(url, cx);
     const view = this.shownView, among = list => list.some(i => i.number === number);
+    // From a pull request's card: an issue that is kept is shown on the Issues tab, any other opens on GitHub.
+    if (elsewhere || !among(this.issues)) return this.open(url, cx);
+    if (this.tab !== "issues") this.setTab("issues", cx);
     if (among(this.issues) && !among(search(this.issues, this.query.value()))) this.clearSearch();
     const group = grouped(view, search(this.issues, this.query.value())).find(g => g.issues.some(i => i.number === number));
     if (!group) return this.open(url, cx);
@@ -1253,6 +1439,124 @@ export default class Issues extends View {
       .when(open, el => el.child(this.body(i, t)));
   }
 
+  // A pull request, drawn as an issue is: its number, its title and how long ago it changed on one line,
+  // and under it what it needs most, who wrote it, its branch and its labels. No menu and no key
+  // of an agent: nothing of a pull request reaches one.
+  pullRow(g, p, t, cols) {
+    const open = this.expanded.has(p.number);
+    this.mark = (cx) => { this.cursor = { group: g.id, number: p.number }; cx.notify(); };
+    const marks = [div().flex_none().text_color(this.pullColor(p.state, t)).child(PULL_WORDS[p.state] ?? p.state)];
+    if (p.author) marks.push(div().flex_none().text_color(t.muted).child(`@${p.author}`));
+    marks.push(div().id(`branch-${p.number}`).min_w(0).truncate().text_color(t.muted).tooltip("The branch the pull request comes from").child(p.branch));
+    for (const l of p.labels) marks.push(h_flex().flex_none().gap(4).items_center().text_color(t.muted).child(this.dot(l.color, t)).child(l.name));
+    const title = (open ? div().whitespace_normal().font_medium() : div().id(`title-pull-${p.number}`).truncate().tooltip(p.title))
+      .flex_1().min_w(0).text_color(t.foreground).child(p.title);
+    return v_flex().id(`pull-row-${p.number}`).w_full().pl(INSET).pr(8).py(4).gap(2).rounded(6).cursor_pointer()
+      .when(!open, el => el.hover(s => s.bg(t.hover)))
+      .on_click((_e, cx) => { this.clicked(g, p); this.expand(p.number, cx); })
+      .child(h_flex().w_full().gap(7).items_start()
+        .child(div().flex_none().w(cols.number).mt(1).text_size(11.5).text_color(t.muted).child(`#${p.number}`))
+        .child(title)
+        .child(div().flex_none().w(AGE).mt(1).text_right().text_size(11).text_color(t.muted).child(age(p.updated))))
+      .child(h_flex().w_full().pl(cols.lead).flex_wrap().gap_x(9).gap_y(1).items_center().text_size(10.5).children(marks))
+      .when(open, el => el.child(this.pullBody(p, t)));
+  }
+
+  // One check of a pull request: what it is doing, its name and its result. A check with an address opens it.
+  checkRow(p, c, k, t) {
+    const color = { failed: t.ansi1, running: t.working, passed: t.ansi2 }[c.result] ?? t.muted;
+    const mark = c.result === "failed" ? svg(C.chrome("x")).size(12).flex_none()
+      : c.result === "passed" ? svg(C.chrome("check")).size(12).flex_none()
+      : c.result === "running" ? div().flex_none().size(6).rounded(3).bg(color) : div().flex_none().text_color(color).child("–");
+    const row = (c.url ? C.control(t, `check-${p.number}-${k}`, cx => this.open(c.url, cx), { name: `${c.name}, ${c.result}`, tip: "Open the check on GitHub", press: this.mark, hover: s => s.bg(t.hover) }) : h_flex().id(`check-${p.number}-${k}`))
+      .w_full().h(22).px(4).gap(6).items_center().justify_start().rounded(5).text_size(11.5).text_color(t.muted);
+    return row.child(h_flex().flex_none().w(12).items_center().justify_center().text_color(color).child(mark))
+      .child(div().flex_1().min_w(0).truncate().child(c.name))
+      .child(div().flex_none().text_size(10.5).text_color(color === t.muted ? t.dim : color).child(c.result));
+  }
+
+  // The 12-px mark of a run: a cross if it failed, a check if it passed, a dot while it runs, a dash otherwise.
+  runMark(run, t) {
+    const color = { failing: t.ansi1, running: t.working, passed: t.ansi2 }[run.state] ?? t.muted;
+    const mark = run.state === "failing" ? svg(C.chrome("x")).size(12).flex_none()
+      : run.state === "passed" ? svg(C.chrome("check")).size(12).flex_none()
+      : run.state === "running" ? div().flex_none().size(6).rounded(3).bg(color) : div().flex_none().text_color(color).child("–");
+    return h_flex().flex_none().w(12).items_center().justify_center().text_color(color).child(mark);
+  }
+
+  // A workflow's row on the Actions board: the mark of its last run, the workflow, and where, what for and when.
+  // Unfolded, what can be done with the run and the earlier ones. Read-only, like a pull request's: no menu, and
+  // nothing of it reaches an agent. `n`, its place in the group, makes the ids (a key holds line breaks).
+  runRow(g, r, t) {
+    const last = r.last, n = g.issues.indexOf(r), open = this.expanded.has(r.number), tag = `${g.id}-${n}`;
+    this.mark = (cx) => { this.cursor = { group: g.id, number: r.number }; cx.notify(); };
+    const where = [last.pr ? `#${last.pr}` : last.branch, last.event, age(last.at)].filter(Boolean).join(" · ");
+    const name = (open ? div().whitespace_normal().font_medium() : div().id(`run-name-${tag}`).truncate().tooltip(last.workflow))
+      .flex_1().min_w(0).text_color(t.foreground).child(last.workflow);
+    return v_flex().id(`run-${tag}`).w_full().pl(INSET).pr(8).py(4).gap(2).rounded(6).cursor_pointer()
+      .when(!open, el => el.hover(s => s.bg(t.hover)))
+      .on_click((_e, cx) => { this.clicked(g, r); this.expand(r.number, cx); })
+      .child(h_flex().w_full().gap(7).items_start().child(div().flex_none().mt(2).child(this.runMark(last, t))).child(name))
+      .child(div().pl(19).text_size(10.5).text_color(t.muted).truncate().child(where))
+      .when(open, el => el.child(v_flex().id(`body-run-${tag}`).mt(4).pt(8).pb(4).gap(8).border_t(1).border_color(t.border).cursor_default()
+        .on_click((_e, cx) => cx.stop_propagation())
+        .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
+        .child(h_flex().flex_wrap().gap(6)
+          .when(last.state === "failing", el => el.child(this.button(t, `run-failed-${tag}`, "Show failed jobs…", cx => this.openFailure(last, cx), { tip: "Open the failed jobs and their logs" })))
+          .child(this.button(t, `run-gh-${tag}`, "Open on GitHub", cx => this.open(last.url, cx), { icon: `mods/${MOD}/open.svg`, tip: "Open the last run in the browser (O)" })))
+        .child(v_flex().gap(2)
+          .when(r.history.length === 0, el => el.child(this.note(t, "No earlier runs")))
+          .children(r.history.map((h, k) => C.control(t, `run-past-${tag}-${k}`, cx => this.open(h.url, cx), { name: `${h.event}, ${h.state}`, tip: "Open the run on GitHub", press: this.mark, hover: s => s.bg(t.hover) })
+            .w_full().h(22).px(4).gap(6).items_center().justify_start().rounded(5).text_size(11.5).text_color(t.muted)
+            .child(this.runMark(h, t))
+            .child(div().flex_1().min_w(0).truncate().child(h.event))
+            .child(div().flex_none().text_size(10.5).child(ago(h.at))))))));
+  }
+
+  // A failed run: git-panel's window of its failed jobs, when git-panel is installed and the run is this
+  // repository's own; else the run on GitHub. `root` and `on` are read before the await: the panel may move on.
+  openFailure(run, cx) {
+    const { root, on } = this, repo = failureRepo(run, this.repo);
+    if (!repo) return this.open(run.url, cx);
+    cx.spawn(async cx => {
+      const installed = await readTextFile(`${appHome()}/mods/git-panel/mod.json`).then(text => text != null, () => false);
+      if (!installed) return this.open(run.url, cx);
+      openOverlay({ mod: "git-panel", kind: "window", key: "git-graph.failure", width: 0.65, height: 0.67,
+        props: { failure: { root, on, forge: null, repo, run: { id: run.id, name: run.workflow, url: run.url } } } });
+    });
+  }
+
+  // The unfolded part of a pull request's card. Read-only: its facts, a button to GitHub, the issues it
+  // closes, its checks, its description and its conversation. Nothing here writes to GitHub or to an agent.
+  pullBody(p, t) {
+    const facts = [p.author ? `Opened by @${p.author}` : null, p.branch, `updated ${ago(p.updated)}`].filter(Boolean).join(" · ");
+    const runs = p.checks?.runs ?? [], more = (p.checks?.total ?? 0) > runs.length;
+    return v_flex().id(`body-pull-${p.number}`).mt(4).pt(8).pb(4).gap(8).border_t(1).border_color(t.border).cursor_default()
+      .on_click((_e, cx) => cx.stop_propagation())
+      // The menu is the row's, and a pull request's row has none.
+      .on_mouse_down("right", (_e, cx) => cx.stop_propagation())
+      .child(div().text_size(10.5).text_color(t.dim).whitespace_normal().child(facts))
+      .child(h_flex().flex_wrap().gap(6)
+        .child(this.button(t, `gh-pull-${p.number}`, "Open on GitHub", cx => this.open(p.url, cx), { icon: `mods/${MOD}/open.svg`, tip: "Open in the browser (O)" })))
+      .when(p.closes.length > 0, el => el.child(v_flex().gap(1).children(p.closes.map(d => {
+        const name = `${d.elsewhere ?? ""}#${d.number}`;
+        return h_flex().h(22).gap(6).items_center().text_size(11.5)
+          .child(div().flex_none().w(CAPTION).text_size(10.5).text_color(t.dim).child("Closes"))
+          .child(this.link(`closes-${p.number}-${name}`, d, t, d.elsewhere || !this.listed.has(d.number) ? "Open the issue on GitHub" : "Go to the issue in the list"))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(d.title));
+      }))))
+      .child(v_flex().gap(2)
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child(`Checks · ${p.checks?.total || runs.length}`))
+        .when(runs.length === 0, el => el.child(this.note(t, "No checks")))
+        .children(runs.map((c, k) => this.checkRow(p, c, k, t)))
+        .when(more, el => el.child(div().text_size(11).text_color(t.dim).child("First 100 checks listed"))))
+      .child(p.body
+        ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-pull-${p.number}`, p.body).selectable(true)
+            .on_link_click((url, cx) => this.open(url, cx)))
+        : this.note(t, "No description"))
+      .child(this.conversation(p, t));
+  }
+
   // The unfolded part of a card: what to do with the issue (copy, edit, open on GitHub), its
   // priority (click one to set it) and labels, and its body as Markdown or the fields that edit it.
   // Clicks in here don't fold the card, so the text can be selected and its links followed.
@@ -1317,7 +1621,42 @@ export default class Issues extends View {
         .child(this.button(t, `save-${i.number}`, saving === "edit" ? "Saving…" : "Save", cx => this.save(i.number, cx),
           { kind: "primary", tip: `Save the title and description to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, still: saving === "edit", off: Boolean(saving) && saving !== "edit" }))
         .child(this.button(t, `cancel-${i.number}`, "Cancel", () => { this.closeEditing(i.number); this.failed.delete(i.number); },
-          { tip: "Drop the changes", off: Boolean(saving) }))));
+          { tip: "Drop the changes", off: Boolean(saving) }))))
+      .child(this.conversation(i, t));
+  }
+
+  // Under the description: its comments, oldest first. Shown only: an agent never gets them (forAgent).
+  conversation(i, t) {
+    const talk = this.talkFor(i), read = talk?.read, id = i.number;
+    const box = () => v_flex().gap(8).pt(6).border_t(1).border_color(t.border);
+    if (talk?.error) return box().gap(4)
+      .child(this.note(t, `Couldn't read the conversation: ${talk.error}`, true))
+      .child(h_flex().child(this.chip(`talk-retry-${id}`, "Retry", t.accent, t, { strong: true, tip: "Read the conversation again", click: cx => this.talk(i, cx, true) })));
+    if (!read) return box().child(this.note(t, "Loading the conversation…"));
+    const notes = [read.hidden ? `${read.hidden} hidden` : null, read.earlier ? `${read.earlier} earlier` : null].filter(Boolean);
+    return box()
+      .child(h_flex().gap(6).items_center()
+        .child(div().text_size(11).font_semibold().text_color(t.muted).child(`Conversation · ${read.entries.length}`))
+        .when(Boolean(talk.loading), el => el.child(svg("mods/workspace-chrome/spinner.svg").size(10).spin(900).text_color(t.dim))))
+      .when(notes.length > 0, el => el.child(h_flex().child(C.link(t, `talk-gh-${id}`, `${notes.join(" · ")} · Open on GitHub ↗`, cx => this.open(read.url, cx),
+        { tip: "The hidden and the earlier comments are on GitHub" }))))
+      .when(read.threads > 0, el => el.child(h_flex().child(C.link(t, `talk-threads-${id}`, `${read.threads} code review thread${read.threads === 1 ? "" : "s"} · Open on GitHub ↗`,
+        cx => this.open(`${read.url}/files`, cx), { tip: "The threads on the code are on GitHub" }))))
+      .when(read.entries.length === 0 && notes.length === 0 && !read.threads, el => el.child(this.note(t, "No comments yet")))
+      .children(read.entries.map((e, k) => this.said(e, `${id}-${k}`, `${this.id(id)} ${e.url}`, t)));
+  }
+
+  // One comment: who and when, then its text (a long one folded; `more` is its key in this.more).
+  said(e, id, more, t) {
+    const { short, long } = foldText(e.body.trim()), unfolded = this.more.has(more);
+    return v_flex().id(`said-${id}`).gap(3).pl(8).border_l(2).border_color(t.border)
+      .child(h_flex().flex_wrap().gap(4).text_size(10.5).text_color(t.dim)
+        .child(div().font_semibold().text_color(t.foreground).child(`@${e.author ?? "ghost"}`))
+        .child(div().text_color({ done: t.done, blocked: t.blocked }[e.tone] ?? t.dim).child(`${e.verb ?? "commented"} · ${ago(e.at)}`)))
+      .when(Boolean(short), el => el.child(div().text_size(12).whitespace_normal()
+        .child(TextView.markdown(`said-md-${id}`, unfolded ? e.body.trim() : short).selectable(true).on_link_click((url, cx) => this.open(url, cx)))))
+      .when(long, el => el.child(h_flex().child(this.chip(`said-more-${id}`, unfolded ? "Show less" : "Show more", t.accent, t,
+        { click: cx => { if (this.more.has(more)) this.more.delete(more); else this.more.add(more); cx.notify(); } }))));
   }
 
   // Only its buttons answer it: the Enter that asked, pressed twice, must not also say yes.
@@ -1368,6 +1707,16 @@ export default class Issues extends View {
         : this.note(t, typed && this.hasLabel(typed) ? "A priority: set it above" : "No labels"));
   }
 
+  // The Actions tab's one line: how many workflows the board holds (not rows: one workflow has a row for each branch),
+  // those whose last run failed or is running, and how many of the runs were read.
+  runsSummary(rows, matching, text) {
+    if (text) return `${matching} of ${rows.length} match`;
+    const workflows = new Set(rows.map(r => r.last.workflowId)).size, count = state => rows.filter(r => !r.last.pull && r.last.state === state).length;
+    const failing = count("failing"), running = count("running");
+    return [`${workflows} workflow${workflows === 1 ? "" : "s"}`, failing && `${failing} failing`, running && `${running} running`,
+      this.runsTotal > this.runs.length && `last ${this.runs.length} of ${this.runsTotal} runs`].filter(Boolean).join(" · ");
+  }
+
   render(cx) { return C.tabbed(this, cx, this.handle, () => this.draw(cx)); }
 
   draw(cx) {
@@ -1377,7 +1726,7 @@ export default class Issues extends View {
     // Shown again, or a new folder while shown: read it after this render. `cx.notify()` throws
     // during render, and a task's body runs at once up to its first await, so it waits a tick
     // first (calling refresh here directly left the panel stuck on "Loading issues…" until ↻).
-    const here = JSON.stringify(location()), shown = !checking() && this.shown();
+    const here = JSON.stringify(this.where()), shown = !checking() && this.shown();
     if (shown && (!this.wasShown || here !== this.key) && here !== this.queued) {
       this.queued = here;
       cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.due(cx); });
@@ -1389,7 +1738,7 @@ export default class Issues extends View {
     // the bar drives nothing.
     const bar = this.drawn;
     if (!bar && !checking()) { this.drawn = true; cx.spawn(async cx => { await cx.sleep(0); cx.notify(); }); }
-    const t = theme(), bare = props()?.bare === true || inSheet(layout()) === true;
+    const t = theme(), bare = props()?.bare === true || (!this.pin && inSheet(layout()) === true);
     if (!enabled()) return v_flex().id("issues").size_full().p(14).gap(8)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(this.note(t, "Issues is turned off."))
@@ -1400,40 +1749,47 @@ export default class Issues extends View {
     // Area only for a repository whose open issues have areas; its view falls back to the starting one.
     const views = VIEWS.filter(v => v.id !== "area" || issues.some(i => i.areas.length));
     const view = this.shownView = views.some(v => v.id === this.view) ? this.view : this.start ?? "priority";
-    const text = this.query.value().trim(), found = search(issues, text), folded = this.folded();
+    const pulls = this.tab === "pulls", ci = this.tab === "actions", list = this.items();
+    const text = this.query.value().trim(), found = pulls ? searchPulls(this.pulls, text) : ci ? searchRuns(list, text) : search(issues, text);
     const rows = this.rows(), at = this.at(rows);
     const blocked = issues.filter(isBlocked).length, moving = issues.filter(i => inProgress(i) && !isBlocked(i)).length;
     // "No priority" says something only where priorities are used.
     const ranked = this.ranked || issues.some(i => i.priority !== null);
     const unranked = ranked ? issues.filter(i => i.priority === null).length : 0;
-    const cols = this.columns(issues, view, ranked);
+    const cols = this.columns(list, view, pulls ? false : ranked);
     // More are open than were read: say so, in a search too.
-    const all = Math.max(this.total, issues.length), open = all > issues.length ? `${issues.length} of ${all} open` : `${issues.length} open`;
-    const summary = text ? `${found.length} of ${issues.length} ${all > issues.length ? `read match (${all} open)` : "open match"}` : [open, moving && `${moving} in progress`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
+    const all = Math.max(pulls ? this.pullsTotal : this.total, list.length), cut = all > list.length;
+    const failing = this.pulls.filter(p => p.state === "failing").length;
+    const open = pulls ? `${cut ? `${list.length} of ${all}` : list.length} open PR${all === 1 ? "" : "s"}` : cut ? `${list.length} of ${all} open` : `${list.length} open`;
+    const counts = pulls ? [failing && `${failing} failing`] : [moving && `${moving} in progress`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`];
+    const summary = ci ? this.runsSummary(list, found.length, text) : text ? `${found.length} of ${list.length} ${cut ? `read match (${all} open)` : "open match"}` : [open, ...counts].filter(Boolean).join(" · ");
 
     // Built before the rows: Tab takes the controls in the order they are built.
+    const tabs = C.segmented(t, "issues-tabs", [["issues", "Issues"], ["pulls", "PRs"], ["actions", "Actions"]], this.tab, (tab, cx) => this.setTab(tab, cx), { place: "panel" });
     const refresh = C.icon(t, "issues-refresh", `mods/${MOD}/refresh.svg`, this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh",
       cx => this.refresh(cx, true), { name: "Refresh", spin: this.loading });
-    const group = this.groupBy(views, view, t), find = this.searchField(t);
+    const group = pulls || ci ? null : this.groupBy(views, view, t), find = this.searchField(t);
     const items = [];
     for (const [k, { g, i }] of rows.entries()) {
       if (i) {
         // Tab passes the headings and every row but the one the keyboard is on: the list's keys go to those.
-        const row = () => this.row(g, i, t, cols);
-        items.push(this.framed(`${g.id}-${i.number}`, k === at ? row() : C.untabbed(row), k === at, t, this.expanded.has(i.number)));
+        const row = () => (ci ? this.runRow(g, i, t) : pulls ? this.pullRow(g, i, t, cols) : this.row(g, i, t, cols));
+        items.push(this.framed(ci ? `${g.id}-${g.issues.indexOf(i)}` : `${g.id}-${i.number}`, k === at ? row() : C.untabbed(row), k === at, t, this.expanded.has(i.number)));
         continue;
       }
       // A group's heading, drawn as a section of the Git panel's Refs view: a line above every one
       // but the first, the fold mark, the title in capitals and its count. The issues start at the
       // fold mark (`INSET`): set in under the title, the margin left of their numbers was too wide.
-      const closed = folded.has(`${view}:${g.id}`);
+      const closed = this.isFolded(g.id);
       const heading = this.framed(g.id, C.untabbed(() => C.heading(t, `group-${g.id}`, g.title, g.issues.length,
         { open: !closed, fold: cx => { this.clicked(g); this.toggle(g.id, cx); } })), k === at, t);
       items.push(v_flex().flex_none().when(items.length > 0, el => el.mt(6).pt(6).border_t(1).border_color(t.border)).child(heading));
     }
 
     // What stands in the place of the list. With issues to show, an error is above them.
-    const empty = issues.length ? (found.length ? null : "No issues match") : this.error ?? this.none ?? (this.loading ? "Loading issues…" : this.repo ? "No open issues" : null);
+    const noun = pulls ? "pull requests" : ci ? "workflows" : "issues";
+    const empty = list.length ? (found.length ? null : `No ${noun} match`)
+      : this.error ?? this.none ?? (ci ? (this.loading ? "Loading workflow runs…" : this.repo ? "No workflow runs" : null) : this.loading ? `Loading ${noun}…` : this.repo ? `No open ${noun}` : null);
 
     return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
       .on_key_down((e, cx) => this.listKey(e, cx))
@@ -1441,15 +1797,15 @@ export default class Issues extends View {
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       // Header: the repository at the right end, and a refresh button.
       .child(h_flex().h(32).flex_none().pl(14).pr(8).gap(2).items_center()
-        .child(div().flex_none().font_medium().child("Issues"))
+        .child(div().flex_none().child(tabs))
         .child(div().flex_1().min_w(0).truncate().text_right().px(6).text_color(t.dim).child(this.repo ?? ""))
         .child(refresh))
       // How the list is grouped, the search, and what is in it.
       .child(h_flex().flex_none().px(12).pb(6).gap(6).items_center()
-        .child(group)
+        .when(!pulls && !ci, el => el.child(group))
         .child(find))
-      .when(issues.length > 0, el => el.child(div().flex_none().px(14).pb(6).truncate().text_size(11).text_color(t.dim).child(summary)))
-      .when(Boolean(this.error) && issues.length > 0, el => el.child(C.message(t, this.error, true).flex_none().mx(6)))
+      .when(list.length > 0, el => el.child(div().flex_none().px(14).pb(6).truncate().text_size(11).text_color(t.dim).child(summary)))
+      .when(Boolean(this.error) && list.length > 0, el => el.child(C.message(t, this.error, true).flex_none().mx(6)))
       .child(div().flex_1().min_h(0).relative().border_t(1).border_color(t.border)
         .child(v_flex().id("issues-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.scroll).p(6).gap(4)
           .children(items)

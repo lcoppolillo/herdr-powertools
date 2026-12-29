@@ -6,6 +6,8 @@ For a screenshot or a screen share: Cmd+Shift+H (or "Hide names / Show names" in
 
 *The same window, with names shown and hidden. The names in the pictures are made up.*
 
+When a space has two or more tabs, the down arrow after **+** lists them. A check marks the current tab. The list uses the same made-up names as the tab bar while names are hidden.
+
 What stays as it is:
 
 - The content: terminals, the editor, the diff, and the right panel (Files, Git, Search).
@@ -19,6 +21,8 @@ In [Go To](go-to.md), Hide Names disguises the results and disables message prev
 In [Agent Usage](usage.md#subscriptions), Hide Names disguises account labels and remote machine names in the dashboard, sidebar and settings. The Claude and Pi setup guides hide private folders while keeping filenames visible. Copy buttons still put the full paths and commands on the clipboard.
 
 In [Database Explorer](database-explorer.md#hide-names), the panel and pane mask names, values and SQL. You can browse and copy the original data. SQL and connection changes are disabled.
+
+In [Containers](containers.md), containers, images and stacks have made-up names. Copy name copies the real one.
 
 A rename dialog still holds the real name, and copying a machine’s login command copies the real one.
 

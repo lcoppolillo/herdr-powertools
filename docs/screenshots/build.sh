@@ -52,10 +52,29 @@ chmod +x "$DEMO/bin/macmon"
 cat > "$DEMO/bin/docker" <<X
 #!/bin/sh
 echo "docker \$*" >> $DEMO/stub.log
+# The Containers panel's read is the one with whole ids.
+[ "\$1 \$3" = "ps --no-trunc" ] && exec cat "$DEMO/containers.jsonl"
 [ "\$1" = ps ] && exit 0
 [ "\$1 \$2" = "compose ls" ] || exit 1
 printf '%s\n' '[{"Name":"atlas-api","Status":"running(3)","ConfigFiles":"$D/atlas-api/compose.yaml"}]'
 X
+py - "$D" > "$DEMO/containers.jsonl" <<'P'
+import hashlib, json, sys
+def box(name, image, ports="", state="running", status="Up 3 hours", stack="", service="", tc=""):
+    print(json.dumps({"id": hashlib.sha256(name.encode()).hexdigest(), "name": name, "image": image, "state": state, "status": status,
+                      "ports": ", ".join(f"0.0.0.0:{p}->{q}/tcp, [::]:{p}->{q}/tcp" for p, q in ports) if ports else "", "stack": stack,
+                      "folder": f"{sys.argv[1]}/{stack}" if stack else "", "service": service, "tc": tc, "session": ""}))
+box("atlas-api-web-1", "atlas-api:dev", [(8080, 80)], status="Up 3 hours (healthy)", stack="atlas-api", service="web")
+box("atlas-api-db-1", "postgres:17", [(5432, 5432)], status="Up 3 hours (healthy)", stack="atlas-api", service="db")
+box("atlas-api-cache-1", "valkey/valkey:8", [(6379, 6379)], stack="atlas-api", service="cache")
+box("atlas-api-worker-1", "atlas-api:dev", status="Up 4 minutes (unhealthy)", stack="atlas-api", service="worker")
+box("atlas-api-migrate-1", "atlas-api:dev", state="exited", status="Exited (0) 3 hours ago", stack="atlas-api", service="migrate")
+box("quarry-warehouse-1", "clickhouse/clickhouse-server:25", [(8123, 8123), (9000, 9000)], stack="quarry", service="warehouse")
+box("mailpit", "axllent/mailpit:latest", [(8025, 8025), (1025, 1025)])
+box("scratch-db", "mariadb:11", state="exited", status="Exited (137) 2 days ago")
+for name, image in [("brave_tern", "postgres:17"), ("quiet_otter", "valkey/valkey:8"), ("reaper", "testcontainers/ryuk:0.12.0")]:
+    box(name, image, tc="true")
+P
 cat > "$DEMO/bin/ddev" <<X
 #!/bin/sh
 echo "ddev \$*" >> $DEMO/stub.log
@@ -336,17 +355,36 @@ git checkout -q -B main
 # The whole name, cut here: git's short one is `heads/main` when a tag is called `main` too.
 git for-each-ref --format='%(refname)' refs/heads | while read -r ref; do b=${ref#refs/heads/}; [ "$b" = main ] || git branch -q -D "$b"; done
 
-# Its last commits get times of minutes and hours ago, newest first, so that the graph reads like
-# a day of work whenever the pictures are taken. Their messages and authors stay.
-AGES=(31 37 44 50 56 59 1320 1325 1335 1380 1385 1390)
+# The graph shows sample authors and subjects, including when the checkout has unpublished work.
+# Mix short and long subjects so some rows have room for the commit ID.
+AGES=(31 37 44 50 56 59 1320 1325 1335 1380 1385 1390 1400 1410 1420 1430)
+AUTHORS=("Robin Vale" "Mika Sato" "Jun Park" "Noor Haddad")
+SUBJECTS=(
+  "fix(git): align dates"
+  "test(git): cover long branch names in the graph"
+  "feat(search): show line numbers"
+  "fix(editor): keep the selection after a save"
+  "docs(search): list shortcuts"
+  "fix(files): refresh the list after a rename"
+  "test(files): cover empty folders"
+  "feat(git): show the current branch in the header"
+  "fix(tabs): keep the active tab in view"
+  "docs(editor): describe previews"
+  "feat(files): add a filter"
+  "test(editor): cover undo after replacing text"
+  "fix(git): sort branches"
+  "feat(search): show the number of matches"
+  "test(search): cover empty results"
+  "docs(git): explain the graph"
+)
 n=${#AGES[@]}
+[ "${#SUBJECTS[@]}" -eq "$n" ] || { echo "build: each sample commit needs a subject"; exit 1; }
 [ "$(git rev-list --count HEAD)" -gt "$n" ] || { echo "build: the repository has too few commits to draw"; exit 1; }
 parent=$(git rev-parse "HEAD~$n")
 for ((i = n - 1; i >= 0; i--)); do
   c=$(git rev-parse "HEAD~$i"); t=$((now - AGES[i] * 60))
-  parent=$(GIT_AUTHOR_NAME="$(git log -1 --format=%an "$c")" GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae "$c")" \
-    GIT_COMMITTER_NAME="$(git log -1 --format=%cn "$c")" GIT_COMMITTER_EMAIL="$(git log -1 --format=%ce "$c")" \
-    GIT_AUTHOR_DATE="@$t" GIT_COMMITTER_DATE="@$t" git commit-tree "$c^{tree}" -p "$parent" -m "$(git log -1 --format=%B "$c")")
+  parent=$(GIT_AUTHOR_NAME="${AUTHORS[i % ${#AUTHORS[@]}]}" GIT_AUTHOR_EMAIL="dev@example.com" \
+    GIT_AUTHOR_DATE="@$t" GIT_COMMITTER_DATE="@$t" git commit-tree "$c^{tree}" -p "$parent" -m "${SUBJECTS[i]}")
 done
 git reset -q --hard "$parent"
 git tag herdr-0.1.18 "HEAD~9"
@@ -375,9 +413,9 @@ export function rows(text) {
   return out;
 }
 X
-commit 27 "Noor Haddad" "feat(file-editor): work out a minimap's rows"
+commit 27 "Noor Haddad" "feat(editor): count minimap rows"
 printf '\nexport const width = (row, most) => Math.min(1, row / most);\n' >> packages/file-editor/mods/file-editor/minimap.js
-commit 18 "Noor Haddad" "feat(file-editor): scale the minimap to the longest line"
+commit 18 "Noor Haddad" "feat(editor): scale the minimap"
 printf '\n// Not drawn yet: the editor gives a mod no scroll position.\n' >> packages/file-editor/mods/file-editor/minimap.js
 commit 9 "Noor Haddad" "docs(file-editor): say why the minimap is not drawn"
 

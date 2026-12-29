@@ -1,5 +1,7 @@
 // What GitHub knows about the open issues of the repository the focused pane is in, read
 // with `gh` (its own login) in one GraphQL query per 100 issues, and the ways to group them.
+// Its open pull requests are read the same way, 50 a query, with their checks, and grouped by what
+// each needs most; an issue's or a pull request's conversation is read apart, for the card only.
 // The only writes to GitHub are an issue's labels (setPriority, addLabel, removeLabel, and
 // createLabel for a label the repository lacks) and its title and body (editIssue).
 // Nothing touches the app but `exec`, so it runs under `node`.
@@ -13,6 +15,7 @@ import { exec } from "herdr";
 const TIMEOUT = 30000;
 const HOST = "github.com";
 const PAGES = 5;
+const PULL_PAGES = 4;
 
 // As many of each as GitHub lets an issue have (10 assignees, 100 labels, 50 issues a relation), so
 // that nothing goes missing unsaid: a blocker left out would make a blocked issue look ready.
@@ -75,6 +78,44 @@ export async function fetchIssues(repo, root, on, go = () => true) {
   return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null) };
 }
 
+// The fields of an open pull request: what it closes, and the checks of its last commit (the first
+// 100 of them, failed ones are put first when they are read).
+const PULL_NODE = `number title url body isDraft reviewDecision headRefName updatedAt
+author{login} authorAssociation
+labels(first:100){nodes{name color}}
+closingIssuesReferences(first:50){nodes{number title url repository{nameWithOwner}}}
+commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}`;
+
+const PULL_QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+nameWithOwner
+pullRequests(first:50,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
+totalCount pageInfo{hasNextPage endCursor}
+nodes{${PULL_NODE}}}}}`;
+
+// The open pull requests (the last changed, at most four pages of 50) and how many are open in all
+// (`total`). `go()` is asked before each page after the first: once it says no, nothing more is run
+// and the answer is null.
+export async function fetchPulls(repo, root, on, go = () => true) {
+  const { owner, name, host } = parts(repo);
+  const all = [], seen = new Set();
+  let cursor = null, total = 0;
+  for (let page = 0; page < PULL_PAGES; page++) {
+    if (page && !go()) return null;
+    const args = ["api", "graphql", "--hostname", host, "-f", `query=${PULL_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
+    if (cursor) args.push("-f", `cursor=${cursor}`);
+    const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+    const { pullRequests, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
+    if (!pullRequests) throw new Error("GitHub returned no pull requests");
+    // One that changes while the pages are read can show up on two of them: each is listed once, and the count stays GitHub's.
+    for (const n of pullRequests.nodes) if (!seen.has(n.number)) { seen.add(n.number); all.push(normalizePull(n, nameWithOwner)); }
+    total = pullRequests.totalCount;
+    if (!pullRequests.pageInfo.hasNextPage) break;
+    cursor = pullRequests.pageInfo.endCursor;
+  }
+  return { pulls: all, total };
+}
+
 // A repository as repoOf() writes it, for `gh api`: its host, and what its REST addresses start with.
 // The host is always named: without it `gh api` asks its default one, whatever the checkout's is.
 function parts(repo) {
@@ -90,6 +131,68 @@ async function gh(args, root, on) {
   const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
   if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`), { answer: r.stdout });
   return r.stdout;
+}
+
+// ---- CI: the runs of GitHub Actions ----
+
+// The latest runs of the repository's workflows (one page of 100, newest first) and how many it has in all
+// (`total`). One plain REST read: any `-f` would turn it into a POST. Actions off, or not visible to this login, answers
+// 404: that is no runs, not an error. `name` stays null when GitHub has none; `workflow` is what the board shows.
+export async function fetchRuns(repo, root, on) {
+  const { base, host } = parts(repo);
+  const r = await exec("gh", ["api", "--hostname", host, `${base}/actions/runs?per_page=100`], { cwd: root, on, timeout: TIMEOUT });
+  const text = (r.stderr || r.stdout).trim();
+  if (r.code !== 0) {
+    if (/HTTP 404/.test(text)) return { runs: [], total: 0 };
+    throw new Error(text || `gh exited ${r.code}`);
+  }
+  const { workflow_runs, total_count } = JSON.parse(r.stdout) ?? {};
+  if (!Array.isArray(workflow_runs)) throw new Error("GitHub returned no workflow runs");
+  const runs = workflow_runs.map(w => ({
+    id: w.id, name: w.name ?? null, workflowId: w.workflow_id, workflow: w.name || (w.path ?? "").split("/").pop() || "Workflow",
+    branch: w.head_branch ?? "", event: w.event ?? "",
+    pull: w.event === "pull_request" || w.event === "pull_request_target" || (w.head_branch ?? "").startsWith("refs/pull/"),
+    // A pull request from a fork lists none here: its row is told apart by where it comes from.
+    pr: w.pull_requests?.[0]?.number ?? null, from: w.head_repository?.full_name ?? null,
+    state: w.status !== "completed" ? "running" : ["failure", "timed_out", "startup_failure"].includes(w.conclusion) ? "failing" : w.conclusion === "success" ? "passed" : "other",
+    at: Date.parse(w.created_at), url: w.html_url,
+  }));
+  return { runs, total: total_count ?? runs.length };
+}
+
+const RUN_GROUPS = [["failing", "Failing"], ["running", "Running"], ["passed", "Passed"], ["other", "Other"], ["pulls", "Pull requests"]];
+
+// The board: one row per workflow and branch (`last`, with the earlier runs in `history`, newest first). A pull
+// request's runs have rows of their own, by its number or, for a fork's, by where it comes from, so a branch
+// with the pull request's name never shares one. A row is in the group `last` falls in: Pull requests, else its state.
+// Groups in order, empty ones left out, each row newest first. `number` is the key, so the panel's cursor can use it.
+export function runBoard(runs) {
+  const by = new Map();
+  for (const r of [...runs].sort((a, b) => b.at - a.at)) {
+    const key = `${r.workflowId}\n${r.pull ? (r.pr ? `pr#${r.pr}` : `pull:${r.from}:${r.branch}`) : `branch:${r.branch}`}`;
+    if (!by.has(key)) by.set(key, { number: key, key, last: r, history: [] });
+    else by.get(key).history.push(r);
+  }
+  const rows = [...by.values()];
+  return RUN_GROUPS.map(([id, title]) => ({ id, title, issues: rows.filter(r => (r.last.pull ? "pulls" : r.last.state) === id) })).filter(g => g.issues.length);
+}
+
+// The rows that match every word typed, in the workflow, the branch or the event. `#12` is the pull request 12 exactly.
+export function searchRuns(rows, text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return rows.filter(r => words.every(w => /^#\d+$/.test(w) ? r.last.pr === Number(w.slice(1))
+    : [r.last.workflow, r.last.branch, r.last.event].some(x => x.toLowerCase().includes(w))));
+}
+
+// Where a failed run's window is asked for: `host/owner/name` from the run's own address, only when it is the shown
+// repository's (`repo` as the panel writes it) and the id is the run's. The pattern is git-panel's `runRepo`.
+export function failureRepo(run, repo) {
+  const m = /^https:\/\/([\w.:-]+)\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run?.url || "");
+  if (!m || m[4] !== String(run.id)) return null;
+  const { host, owner, name } = parts(repo);
+  // GitHub names are case-insensitive: a place kept from before a rename in case only still matches.
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  return same(m[1], host) && same(m[2], owner) && same(m[3], name) ? m.slice(1, 4).join("/") : null;
 }
 
 // ---- What labels say, by common conventions ----
@@ -318,10 +421,67 @@ export function pullState(p) {
 export const PULL_WORDS = { draft: "draft", failing: "checks fail", changes: "changes requested", running: "checks running",
   approved: "approved", review: "needs review", passing: "checks pass", open: "open" };
 
+function normalizePull(n, own) {
+  const labels = n.labels.nodes.map(l => ({ name: l.name, color: `#${l.color}` }));
+  const rollup = n.commits?.nodes[0]?.commit?.statusCheckRollup ?? null;
+  return {
+    number: n.number,
+    title: n.title,
+    url: n.url,
+    body: tidyBody(n.body),
+    author: n.author?.login ?? null,
+    branch: n.headRefName,
+    draft: Boolean(n.isDraft),
+    updated: Date.parse(n.updatedAt),
+    labels,
+    names: labels.map(l => l.name),
+    state: pullState({ isDraft: n.isDraft, reviewDecision: n.reviewDecision, statusCheckRollup: rollup }),
+    checks: checksOf(rollup),
+    closes: n.closingIssuesReferences.nodes.map(d => related(d, own)),
+    outsider: !INSIDE.includes(n.authorAssociation),
+  };
+}
+
+// What counts as a check that failed or is still going; a completed one that is neither a failure nor
+// a success (skipped, neutral, stale) is "skipped".
+const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"];
+const RUNNING = ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "REQUESTED", "EXPECTED"];
+const resultOf = state => FAILED.includes(state) ? "failed" : RUNNING.includes(state) ? "running" : state === "SUCCESS" ? "passed" : "skipped";
+
+// The checks of a commit (`rollup` is its statusCheckRollup, or null): the first 100 it lists, failed
+// first, then running, then the rest, and how many there are in all.
+function checksOf(rollup) {
+  const c = rollup?.contexts;
+  const runs = (c?.nodes ?? []).map(x => x.__typename === "StatusContext"
+    ? { name: x.context, result: resultOf(x.state), url: x.targetUrl ?? null }
+    : { name: x.name, result: x.status === "COMPLETED" ? resultOf(x.conclusion) : "running", url: x.detailsUrl ?? null });
+  const rank = { failed: 0, running: 1 };
+  runs.sort((a, b) => (rank[a.result] ?? 2) - (rank[b.result] ?? 2));
+  return { runs, total: c?.totalCount ?? 0 };
+}
+
 // An issue another one names: { number, title, url, elsewhere }, `elsewhere` its repository when that is
 // not this one, where the number would be some other issue's.
 function related({ number, title, url, repository }, own) {
   return { number, title, url, elsewhere: repository.nameWithOwner === own ? null : repository.nameWithOwner };
+}
+
+// The pull requests that match every word typed, as `search()` does for issues: in the title, a label or
+// the branch, or at the start of the number; `#12` is that pull request, `@name` its author.
+export function searchPulls(pulls, text) {
+  const as = pulls.map(p => ({ number: p.number, title: p.title, names: [...p.names, p.branch], assignees: p.author ? [p.author] : [], issueType: null, pull: p }));
+  return search(as, text).map(x => x.pull);
+}
+
+// Pull requests by what each needs most, in PULL_WORDS' order but with the drafts last: a draft's checks
+// are not what to look at. Empty groups are left out; each is the last changed first.
+export function pullGroups(pulls) {
+  const states = [...Object.keys(PULL_WORDS).filter(k => k !== "draft"), "draft"];
+  return states.map(id => ({
+    id,
+    title: id === "draft" ? "Drafts" : PULL_WORDS[id][0].toUpperCase() + PULL_WORDS[id].slice(1),
+    issues: pulls.filter(p => p.state === id).sort((a, b) => b.updated - a.updated),
+  })).filter(g => g.issues.length);
 }
 
 // What can start goes before what is blocked. Then release work and things that are broken go
@@ -595,6 +755,75 @@ export const START_TEXT = 6000, COPY_TEXT = 20000;
 // What `uname -s` says on a system where Herdr hands a program its arguments as they are. Git for
 // Windows says MINGW64_NT…, which is not one of them.
 export const UNIX = /^(Linux|Darwin|FreeBSD|OpenBSD|NetBSD|DragonFly|SunOS)$/;
+
+// ---- The conversation of one issue: shown in its card, never put in an agent's text ----
+
+const TALK_LAST = 30;
+// The number is written into the query, checked first: `-f number=` sends it as a string, which an Int
+// argument refuses, and `-F` would send other values typed too.
+const talkQuery = number => `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issue(number:${number}){url comments(last:${TALK_LAST}){totalCount nodes{author{login} body createdAt url isMinimized}}}}}`;
+
+// What each review state says its author did, and the colour name it is drawn in (null: muted).
+const REVIEW_SAYS = { APPROVED: ["approved", "done"], CHANGES_REQUESTED: ["requested changes", "blocked"], COMMENTED: ["reviewed", null], DISMISSED: ["reviewed (dismissed)", null] };
+
+// Comments and reviews as one line, oldest first. Hidden ones (minimized) and a review not sent yet go.
+// `onCode`: how many comments on the code a review carries.
+export function timeline(comments, reviews = []) {
+  const said = comments.filter(n => !n.isMinimized)
+    .map(n => ({ at: Date.parse(n.createdAt), author: n.author?.login ?? null, kind: "comment", verb: "commented", tone: null, body: n.body ?? "", url: n.url, onCode: 0 }));
+  const judged = reviews.filter(n => !n.isMinimized && n.state !== "PENDING").map(n => {
+    const [verb, tone] = REVIEW_SAYS[n.state] ?? ["reviewed", null];
+    return { at: Date.parse(n.submittedAt ?? n.createdAt), author: n.author?.login ?? null, kind: "review", verb, tone, body: n.body ?? "", url: n.url, onCode: n.comments?.totalCount ?? 0 };
+  });
+  return [...said, ...judged].sort((a, b) => a.at - b.at);
+}
+
+// The last 30 comments of an issue, in one query. `hidden`: minimized among those read; `earlier`: the
+// ones before them, not read.
+export async function fetchConversation(repo, root, on, number) {
+  if (!Number.isInteger(number) || number <= 0) throw new Error("bad number");
+  const { owner, name, host } = parts(repo);
+  const r = await exec("gh", ["api", "graphql", "--hostname", host, "-f", `query=${talkQuery(number)}`, "-f", `owner=${owner}`, "-f", `name=${name}`], { cwd: root, on, timeout: TIMEOUT });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+  const n = JSON.parse(r.stdout)?.data?.repository?.issue;
+  if (!n) throw new Error("GitHub returned no conversation");
+  const nodes = n.comments?.nodes ?? [];
+  return { entries: timeline(nodes), hidden: nodes.filter(c => c.isMinimized).length, earlier: Math.max(0, (n.comments?.totalCount ?? 0) - nodes.length), url: n.url };
+}
+
+const pullTalkQuery = number => `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequest(number:${number}){url comments(last:${TALK_LAST}){totalCount nodes{author{login} body createdAt url isMinimized}} reviews(last:${TALK_LAST}){totalCount nodes{author{login} body state submittedAt createdAt url isMinimized comments{totalCount}}} reviewThreads(first:1){totalCount}}}}`;
+
+// The last 30 comments and the last 30 reviews of a pull request, in one query. `hidden`: minimized among
+// those read; `earlier`: the ones before them, not read; `threads`: its code review threads.
+export async function fetchPullConversation(repo, root, on, number) {
+  if (!Number.isInteger(number) || number <= 0) throw new Error("bad number");
+  const { owner, name, host } = parts(repo);
+  const r = await exec("gh", ["api", "graphql", "--hostname", host, "-f", `query=${pullTalkQuery(number)}`, "-f", `owner=${owner}`, "-f", `name=${name}`], { cwd: root, on, timeout: TIMEOUT });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+  const n = JSON.parse(r.stdout)?.data?.repository?.pullRequest;
+  if (!n) throw new Error("GitHub returned no conversation");
+  const said = n.comments?.nodes ?? [], judged = (n.reviews?.nodes ?? []).filter(x => x.state !== "PENDING");
+  const left = (list, read) => Math.max(0, (list?.totalCount ?? 0) - read.length);
+  return {
+    entries: timeline(said, judged),
+    hidden: said.filter(c => c.isMinimized).length + judged.filter(c => c.isMinimized).length,
+    earlier: left(n.comments, said) + left(n.reviews, n.reviews?.nodes ?? []),
+    threads: n.reviewThreads?.totalCount ?? 0,
+    url: n.url,
+  };
+}
+
+// A long comment (over 8 lines or 800 characters) as its first part, cut at a line, with a code block
+// it cuts open closed again.
+export function foldText(body) {
+  const LINES = 8, CHARS = 800;
+  const lines = body.split("\n");
+  if (lines.length <= LINES && body.length <= CHARS) return { short: body, long: false };
+  let short = lines.slice(0, LINES).join("\n");
+  if (short.length > CHARS) { const cut = short.lastIndexOf("\n", CHARS); short = short.slice(0, cut > 0 ? cut : CHARS); }
+  if ((short.match(/^\s*```/gm) ?? []).length % 2) short += "\n```";
+  return { short, long: true };
+}
 
 // The branch of a worktree made for an issue: `issue-12-fix-the-clock`, the title's words cut at
 // a word after 40 characters. A title without Latin letters or digits gives `issue-12`.
