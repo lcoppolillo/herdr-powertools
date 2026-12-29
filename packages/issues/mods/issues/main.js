@@ -173,7 +173,7 @@ export default class Issues extends View {
     // The tab in front, and the latest workflow runs of the shown repository (the Actions tab's list).
     const tab = load("tab");
     this.tab = TABS.includes(tab) ? tab : "issues";
-    this.runs = []; this.runsTotal = 0; this.tabErrors = {};
+    this.runs = []; this.runsTotal = 0;
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     // The last repository shown and its machine: what is typed and unfolded is theirs (`show`).
     this.last = { repo: null, on: null };
@@ -213,6 +213,8 @@ export default class Issues extends View {
     // Reads are numbered as they begin: the last one kept for each source() of each list (`newest`,
     // `newestRuns`), so that a slow one never replaces a later one's list. `owed`: a read was given up out of sight.
     this.turn = 0; this.newest = new Map(); this.newestRuns = new Map(); this.owed = false; this.total = 0;
+    // How the last read of each tab's list ended: source() → { turn, error }, error null when it was read.
+    this.ends = { issues: new Map(), actions: new Map() };
     this.scroll = ScrollHandle.new(); this.drawn = false;
     // The keyboard: the panel's own handle, and the row the keys act on ({ group, number }, number
     // null for a group's header). That row tracks the handle, and keys go up from it to the panel.
@@ -382,24 +384,28 @@ export default class Issues extends View {
         if (turn <= (newest.get(from) ?? 0)) return;
         newest.set(from, turn);
         if (tab === "actions") this.keepRuns(from, read.runs, fetched, read.total); else this.keep(from, read.issues, fetched, read.ranked, read.total);
+        this.ended(from, tab, turn, null);
         // Shown whenever its repository is (also when the panel went to another one and came back meanwhile),
         // and its tab is in front.
-        if (source(this.repo, this.on) === from && this.tab !== tab && this.ticket === ticket) this.tabErrors[tab] = null;
         if (source(this.repo, this.on) !== from || this.tab !== tab) return;
         this.fetched = fetched;
         if (tab === "actions") { this.runs = read.runs; this.runsTotal = read.total; }
         else { this.issues = read.issues; this.total = read.total; this.ranked = read.ranked; }
-        if (this.ticket === ticket) this.error = null;   // a later read's error stays
+        this.error = this.errorOf(tab);   // a later read's error stays
         if (tab === "issues") {
           this.startOn(read.ranked, read.issues);
           if (force) this.labelsAgain(repo, on, cx);
         }
       } catch (e) {
         const error = String(e?.message ?? e);
-        const gone = isDenied(error) && this.drop(source(repo, on), turn, tab);
-        // The other tab's list was read: its error is not this one's.
-        if (this.tab === tab && (gone || this.ticket === ticket)) { this.error = error; this.fetched = Date.now(); }
-        else if (this.tab !== tab && source(this.repo, this.on) === source(repo, on) && (gone || this.ticket === ticket)) this.tabErrors[tab] = error;
+        if (!repo) {   // no list was read: what looks the repository up couldn't run
+          if (this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
+          return;
+        }
+        const from = source(repo, on);
+        if (isDenied(error)) this.drop(from, turn, tab);
+        // Shown only in front: the other tab's error waits for it, and another repository's for that one.
+        if (this.ended(from, tab, turn, error) && this.here(repo, on) && this.tab === tab) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
         cx.notify();
@@ -427,7 +433,7 @@ export default class Issues extends View {
     const kept = repo ? this.kept(repo, on, "issues") : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked, kept.issues);
-    this.repo = repo; this.root = root; this.on = on; this.error = null; this.none = null; this.tabErrors = {};
+    this.repo = repo; this.root = root; this.on = on; this.error = this.errorOf(this.tab); this.none = null;
     this.loadKept();
   }
 
@@ -445,8 +451,7 @@ export default class Issues extends View {
   // while shown). What was typed and unfolded is the other tab's: its rows and groups mean other things.
   setTab(tab, cx) {
     if (!TABS.includes(tab) || tab === this.tab) return;
-    // Each tab keeps its own read error until a read of that tab succeeds.
-    if (this.repo) { this.tabErrors[this.tab] = this.error; this.error = this.tabErrors[tab] ?? null; }
+    if (this.repo) this.error = this.errorOf(tab);
     this.tab = tab;
     store("tab", JSON.stringify(tab));
     this.clearSearch(); this.expanded.clear(); this.cursor = null; this.flash = null; this.choosing = null; this.wary = null; this.menu = null;
@@ -482,6 +487,17 @@ export default class Issues extends View {
   kept(repo, on, tab = this.tab) {
     return this.lists[tab].get(source(repo, on));
   }
+
+  // Note how a read of a tab's list ended (`error` null: it was read), unless a later one of the same
+  // list has ended already. True if it was noted.
+  ended(from, tab, turn, error) {
+    if (turn < (this.ends[tab].get(from)?.turn ?? 0)) return false;
+    this.ends[tab].set(from, { turn, error });
+    return true;
+  }
+
+  // Why the last read of a tab's list of the shown repository failed, until one succeeds.
+  errorOf(tab) { return this.ends[tab].get(source(this.repo, this.on))?.error ?? null; }
 
   newestOf(tab) { return tab === "actions" ? this.newestRuns : this.newest; }
 
