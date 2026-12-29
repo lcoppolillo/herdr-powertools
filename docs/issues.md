@@ -43,9 +43,9 @@ The open GitHub issues of the project you are in, in the right panel: what is re
 - **Keys:** the ones of the list below that need no issue's text still work (arrows, Enter, Space, `/`, `O`, `R`, Escape, Tab). `G`, `S`, `C` and `M` do nothing on this tab.
 - **When it reads:** only the tab in front is read, with the same rules as the issues (below). Each tab keeps its own last repositories, so going back to one shows its list at once, and it is read again when older than a minute. Changing tab clears the search and folds what was unfolded. What was last in front is remembered.
 
-## CI
+## Actions
 
-**CI** in the switch, after **PRs**, shows the latest runs of the project's GitHub Actions workflows, as a board. It is read-only and only for GitHub: nothing here writes, and a run never reaches an agent (no **Start agent**, no **Copy for agent**, no right-click menu).
+**Actions** in the switch, after **PRs**, shows the latest runs of the project's GitHub Actions workflows, as a board. It is read-only and only for GitHub: nothing here writes, and a run never reaches an agent (no **Start agent**, no **Copy for agent**, no right-click menu).
 
 - **A row** is one workflow on one branch: a mark for its last run (a cross, a check, a dot while it runs or a dash for the rest), the workflow's name, and under it the branch, the event that started it and how long ago. The runs of a pull request have rows of their own, shown by its number (`#12`), apart from the branch of the same name.
 - **Groups** are by the state of each row's last run: Failing, Running, Passed and Other, then Pull requests, which starts folded. Empty groups are left out and in a group the newest comes first. There is no **Group by** here. The line above the list counts the workflows and how many are failing and running (`6 workflows · 1 failing · 2 running`, leaving out what is in Pull requests). The last 100 runs are read: with more, it says so ("last 100 of 340 runs"), and an older workflow may have no row.
@@ -81,7 +81,7 @@ A change shows at once, and the panel then reads GitHub again. Nothing else is w
 
 ## Keys
 
-With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the **Issues | PRs | CI** switch, the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
+With the panel open, Cmd+Alt+Right goes to it as to a pane (Herdr's `pane.go`), and so does a click on an issue or a group. The row the keys act on is highlighted. They act only while the list has the keyboard. Tab and Shift+Tab go through the **Issues | PRs | Actions** switch, the refresh button, **Group by**, the search field and the buttons and fields of the marked issue, and back to the list. Enter or Space presses a button.
 
 | Key | |
 |---|---|

@@ -1085,7 +1085,7 @@ test("the controls are built in the order they are drawn, only when drawn, and d
   const built = async () => { app.drawn = []; app.built = new Map(); await draw(); const b = app.built; app.drawn = app.built = null; return b; };
   const having = (map, call) => [...map].filter(([, calls]) => calls.has(call)).map(([id]) => id);
   panel.expand(1, cx); await settle(); await draw();
-  const above = ["issues-tabs-issues", "issues-tabs-pulls", "issues-tabs-runs", "issues-refresh", "group-by", `group-${panel.rows()[0].g.id}`], values = ["set-1-1", "set-1-none", "labels-1"];
+  const above = ["issues-tabs-issues", "issues-tabs-pulls", "issues-tabs-actions", "issues-refresh", "group-by", `group-${panel.rows()[0].g.id}`], values = ["set-1-1", "set-1-none", "labels-1"];
   const card = await built();
   assert.deepEqual([...card.keys()], [...above, "start-agent-1", "copy-1", "edit-1", "gh-1", ...values]);
   // The priority the issue has takes no click, and is not disabled.
@@ -1122,10 +1122,10 @@ test("Tab goes through the header, the search field and the row the keyboard is 
   const around = async () => { const seen = []; while (seen.at(-1) !== "list" && seen.length < 30) seen.push(await tab()); return seen; };
   panel.expand(1, cx); await settle();
   go(1);
-  assert.deepEqual(await around(), ["issues-tabs-issues", "issues-tabs-pulls", "issues-tabs-runs", "issues-refresh", "group-by", "search", "start-agent-1", "copy-1", "edit-1", "gh-1",
+  assert.deepEqual(await around(), ["issues-tabs-issues", "issues-tabs-pulls", "issues-tabs-actions", "issues-refresh", "group-by", "search", "start-agent-1", "copy-1", "edit-1", "gh-1",
     "set-1-0", "set-1-1", "set-1-2", "set-1-3", "set-1-none", "labels-1", "list"]);
   go(2);
-  assert.deepEqual(await around(), ["issues-tabs-issues", "issues-tabs-pulls", "issues-tabs-runs", "issues-refresh", "group-by", "search", "by-2-#1", "list"]);
+  assert.deepEqual(await around(), ["issues-tabs-issues", "issues-tabs-pulls", "issues-tabs-actions", "issues-refresh", "group-by", "search", "by-2-#1", "list"]);
 
   // Copied from a button that Tab reached: the keyboard goes to the pane, as after the key.
   go(1);
@@ -1802,7 +1802,7 @@ test("one repository over the budget keeps nothing", async () => {
 });
 
 test("the tab saved is one of the tabs", async () => {
-  for (const [saved, want] of [["pulls", "pulls"], ["issues", "issues"], ["runs", "runs"], ["nope", "issues"], [7, "issues"]]) {
+  for (const [saved, want] of [["pulls", "pulls"], ["issues", "issues"], ["actions", "actions"], ["runs", "issues"], ["nope", "issues"], [7, "issues"]]) {
     const p = await open({ kept: { tab: saved } });
     assert.equal(p.panel.tab, want, String(saved));
   }
@@ -1970,8 +1970,8 @@ test("a refused runs read leaves the kept issues and PRs", async () => {
   p.panel.setTab("pulls", p.cx); await settle();
   assert.deepEqual([keys("cache"), keys("pulls")], [[source("me/a")], [source("me/a")]]);
   app.runsFail = "gh: HTTP 403";
-  p.panel.setTab("runs", p.cx); await settle();
-  assert.match(p.panel.error, /403/, "seen on the CI tab");
+  p.panel.setTab("actions", p.cx); await settle();
+  assert.match(p.panel.error, /403/, "seen on the Actions tab");
   assert.deepEqual([keys("cache"), keys("pulls"), keys("runs")], [[source("me/a")], [source("me/a")], []], "only the runs went");
   p.panel.setTab("issues", p.cx); await settle();
   assert.deepEqual([p.panel.error, p.panel.issues.map(i => i.number)], [null, [1]], "not seen on Issues");
@@ -1983,12 +1983,12 @@ test("a runs read that ends after switching to Issues is kept in runs and leaves
   const p = await open({ issues: [node(1)] });
   app.runs = [ciRun(4)];
   const held = holdRuns();
-  p.panel.setTab("runs", p.cx); await settle();
+  p.panel.setTab("actions", p.cx); await settle();
   assert.equal(held.held.length, 1);
   p.panel.setTab("issues", p.cx); await settle();
   held.release(); await settle();
   assert.deepEqual([p.panel.tab, p.panel.issues.map(i => i.number), p.panel.runs.length, p.panel.loading], ["issues", [1], 0, false]);
-  assert.deepEqual(p.panel.kept("me/a", null, "runs").runs.map(r => r.id), [4]);
+  assert.deepEqual(p.panel.kept("me/a", null, "actions").runs.map(r => r.id), [4]);
   assert.deepEqual(keys("cache"), [source("me/a")]);
 });
 
@@ -2015,7 +2015,7 @@ test("kept runs fit the store once JSON-encoded and never evict issues or PRs", 
 });
 
 test("unfolding a run runs no gh", async () => {
-  const p = await open({ kept: { tab: "runs" }, runs: [ciRun(1), ciRun(2, { head_branch: "dev" })] });
+  const p = await open({ kept: { tab: "actions" }, runs: [ciRun(1), ciRun(2, { head_branch: "dev" })] });
   await p.draw();
   p.ran();
   const [first] = p.panel.items();
@@ -2025,11 +2025,11 @@ test("unfolding a run runs no gh", async () => {
   assert.deepEqual([p.ran().filter(r => r.startsWith("gh")), p.panel.expanded.has(first.number), p.panel.talks.size], [[], true, 0]);
 });
 
-test("out of sight nothing runs on the CI tab; shown again it reads the runs", async () => {
+test("out of sight nothing runs on the Actions tab; shown again it reads the runs", async () => {
   const back = { layout: tree(), visible: true, active: true, shared: {} };
   for (const [how, state] of Object.entries({ "panel hidden": { layout: tree({ hidden: true }) }, "window hidden": { visible: false },
     "another app in front": { active: false }, "turned off": { shared: { "powertools.features": { issues: false } } } })) {
-    const p = await open({ kept: { tab: "runs" }, runs: [ciRun(3)], ...state });
+    const p = await open({ kept: { tab: "actions" }, runs: [ciRun(3)], ...state });
     await p.draw(); await p.tick();
     app.folder = "/b";
     await p.draw(); await p.tick();
@@ -2042,18 +2042,18 @@ test("out of sight nothing runs on the CI tab; shown again it reads the runs", a
   }
 });
 
-// ---- The CI tab on screen ----
+// ---- The Actions tab on screen ----
 
-// The panel on the CI tab, with its runs read and drawn.
+// The panel on the Actions tab, with its runs read and drawn.
 async function onRuns(state) {
-  const p = await open({ kept: { tab: "runs" }, ...state });
+  const p = await open({ kept: { tab: "actions" }, ...state });
   await p.draw();
   return p;
 }
 const pr12 = (id, more = {}) => ciRun(id, { event: "pull_request", head_branch: "feat", pull_requests: [{ number: 12 }], ...more });
 const failed = (id, more = {}) => ciRun(id, { conclusion: "failure", ...more });
 
-test("the CI summary counts workflows, not rows", async () => {
+test("the Actions summary counts workflows, not rows", async () => {
   const p = await onRuns({ runs: [ciRun(1), pr12(2)] });
   assert.equal(p.panel.items().length, 2, "two rows");
   assert.ok((await textsOf(p)).includes("1 workflow"), "one workflow");
@@ -2066,26 +2066,26 @@ test("the CI summary counts workflows, not rows", async () => {
   assert.ok((await textsOf(mixed)).includes("1 of 3 match"), "searching");
 });
 
-test("the CI tab says which empty it is", async () => {
+test("the Actions tab says which empty it is", async () => {
   const none = await onRuns({ runs: [] });
   assert.ok((await textsOf(none)).includes("No workflow runs"));
   const some = await onRuns({ runs: [ciRun(1)] });
   some.panel.query.set_value("nothing like it");
   const texts = await textsOf(some);
   assert.ok(texts.includes("No workflows match") && !texts.includes("No open workflow runs"));
-  const held = await open({ kept: { tab: "runs" }, runs: [ciRun(1)] });
+  const held = await open({ kept: { tab: "actions" }, runs: [ciRun(1)] });
   held.panel.runs = []; held.panel.loading = true;
   assert.ok((await textsOf(held)).includes("Loading workflow runs…"));
   const failing = await open({ runsFail: "HTTP 502" });
-  failing.panel.setTab("runs", failing.cx); await settle();
+  failing.panel.setTab("actions", failing.cx); await settle();
   assert.ok((await textsOf(failing)).includes("HTTP 502"));
 });
 
-test("on the CI tab there is no Group by and the search says what it searches", async () => {
+test("on the Actions tab there is no Group by and the search says what it searches", async () => {
   const p = await onRuns({ runs: [ciRun(1)] });
   const { built } = await drawBuilt(p);
   assert.ok(!built.has("group-by"), "no Group by");
-  assert.ok(built.has("issues-tabs-issues") && built.has("issues-tabs-pulls") && built.has("issues-tabs-runs"), "the three tabs");
+  assert.ok(built.has("issues-tabs-issues") && built.has("issues-tabs-pulls") && built.has("issues-tabs-actions"), "the three tabs");
   assert.equal(p.panel.searchTip(), "Search workflows, branches and events (#12 for a pull request)");
 });
 
@@ -2096,14 +2096,14 @@ test("the Pull requests group starts folded and stays as the person leaves it", 
   assert.deepEqual(shape(), [["passed", false], ["passed", true], ["pulls", false]], "only its heading");
   p.panel.toggle("pulls", p.cx);
   assert.deepEqual(shape().at(-1), ["pulls", true], "opened");
-  assert.deepEqual(JSON.parse(stored.getItem("collapsed")), ["runs:pulls:open"]);
+  assert.deepEqual(JSON.parse(stored.getItem("collapsed")), ["actions:pulls:open"]);
   p.panel.toggle("pulls", p.cx);
   assert.deepEqual([shape().length, JSON.parse(stored.getItem("collapsed"))], [3, []], "folded again");
   // A search shows what it finds, in a group the person left folded, and leaves what was saved alone.
   p.panel.query.set_value("feat");
   assert.deepEqual(shape(), [["pulls", false], ["pulls", true]]);
   p.panel.query.set_value("");
-  const reopened = await onRuns({ kept: { tab: "runs", collapsed: ["runs:pulls:open"] }, runs });
+  const reopened = await onRuns({ kept: { tab: "actions", collapsed: ["actions:pulls:open"] }, runs });
   assert.equal(reopened.panel.rows().length, 4, "kept open across restarts");
   // The keyboard: the heading's own keys.
   const heading = p.panel.rows().find(r => r.g.id === "pulls").g;
@@ -2140,7 +2140,7 @@ test("a run's row has its mark, workflow, branch, event and age, and unfolds wit
   assert.deepEqual(p.ran().filter(r => r.startsWith("gh")), [], "no gh");
 });
 
-test("the keys of the CI tab: o opens the last run, Enter unfolds", async () => {
+test("the keys of the Actions tab: o opens the last run, Enter unfolds", async () => {
   const p = await onRuns({ runs: [failed(3)] });
   const [g, r] = (x => [x.g, x.i])(p.panel.rows().find(x => x.i));
   p.panel.clicked(g, r);
