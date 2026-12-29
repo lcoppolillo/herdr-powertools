@@ -190,7 +190,9 @@ export function failureRepo(run, repo) {
   const m = /^https:\/\/([\w.:-]+)\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run?.url || "");
   if (!m || m[4] !== String(run.id)) return null;
   const { host, owner, name } = parts(repo);
-  return m[1].toLowerCase() === host.toLowerCase() && m[2] === owner && m[3] === name ? m.slice(1, 4).join("/") : null;
+  // GitHub names are case-insensitive: a place kept from before a rename in case only still matches.
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  return same(m[1], host) && same(m[2], owner) && same(m[3], name) ? m.slice(1, 4).join("/") : null;
 }
 
 // ---- What labels say, by common conventions ----

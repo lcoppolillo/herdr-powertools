@@ -631,9 +631,9 @@ test("searching runs never throws on a run with no name and #12 finds the pull r
 });
 
 test("a run of the shown repository gives host/owner/name; another repository's url or id gives null", () => {
-  const run = { id: 9, url: "https://git.example.com/Ana/Repo.x/actions/runs/9?check=1" };
-  assert.equal(data.failureRepo(run, "git.example.com/Ana/Repo.x"), "git.example.com/Ana/Repo.x");
-  assert.equal(data.failureRepo(run, "GIT.example.com/Ana/Repo.x"), "git.example.com/Ana/Repo.x");
+  const run = { id: 9, url: "https://git.example.com/Owner/Repo.x/actions/runs/9?check=1" };
+  assert.equal(data.failureRepo(run, "git.example.com/Owner/Repo.x"), "git.example.com/Owner/Repo.x");
+  assert.equal(data.failureRepo(run, "GIT.example.com/Owner/Repo.x"), "git.example.com/Owner/Repo.x");
   assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/9" }, "me/a"), "github.com/me/a");
   assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/b/actions/runs/9" }, "me/a"), null);
   assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/10" }, "me/a"), null);
@@ -641,4 +641,6 @@ test("a run of the shown repository gives host/owner/name; another repository's 
   assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/9" }, "git.example.com/me/a"), null);
   assert.equal(data.failureRepo({ id: 9, url: "https://github.com/me/a/actions/runs/90" }, "me/a"), null);
   assert.equal(data.failureRepo({ id: 9 }, "me/a"), null);
+  // Owner and name differ only in case: still the shown repository, written as the run's address writes it.
+  assert.equal(data.failureRepo({ id: 9, url: "https://github.com/Me/A/actions/runs/9" }, "me/a"), "github.com/Me/A");
 });

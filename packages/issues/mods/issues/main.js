@@ -178,7 +178,7 @@ export default class Issues extends View {
     // The tab in front, and what each tab lists: the shown repository's issues and open pull requests.
     const tab = load("tab");
     this.tab = TABS.includes(tab) ? tab : "issues";
-    this.pulls = []; this.pullsTotal = 0; this.runs = []; this.runsTotal = 0;
+    this.pulls = []; this.pullsTotal = 0; this.runs = []; this.runsTotal = 0; this.tabErrors = {};
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     // The last repository shown and its machine: what is typed and unfolded is theirs (`show`).
     this.last = { repo: null, on: null };
@@ -346,7 +346,9 @@ export default class Issues extends View {
     const ticket = this.ticket = {}, turn = ++this.turn;
     // Asked before each program: once the panel is out of sight a read goes no further, and is owed
     // for when it shows again. One asked for by hand is finished, unless Issues is turned off.
-    const go = () => enabled() && (force || this.shown());
+    // Once its list is being read (`reading`), an automatic read also stops when its tab is no longer in front.
+    let reading = false;
+    const go = () => enabled() && (force || (this.shown() && (!reading || this.tab === tab)));
     const stop = () => { if (this.ticket === ticket) { this.owed = true; this.wasShown = false; } };
     this.owed = false;
     // ↻ reads the unfolded issues' conversations again too, once the list read ends (a read under way is dropped).
@@ -387,9 +389,9 @@ export default class Issues extends View {
           // The same repository from another checkout (a nested one, made since): watch that one's branches.
           if (repo !== this.repo) this.show(repo, root, on); else this.root = root;
         }
-        if (!go()) return stop();
         // The person may have switched tab while the repository was looked up: read the one in front.
-        tab = this.tab;
+        tab = this.tab; reading = true;
+        if (!go()) return stop();
         const read = await (tab === "pulls" ? fetchPulls : tab === "actions" ? fetchRuns : fetchIssues)(repo, root, on, go), fetched = Date.now();
         if (!read) return stop();
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
@@ -399,6 +401,7 @@ export default class Issues extends View {
         if (tab === "pulls") this.keepPulls(from, read.pulls, fetched, read.total); else if (tab === "actions") this.keepRuns(from, read.runs, fetched, read.total); else this.keep(from, read.issues, fetched, read.ranked, read.total);
         // Shown whenever its repository is (also when the panel went to another one and came back meanwhile),
         // and its tab is in front.
+        if (source(this.repo, this.on) === from && this.tab !== tab && this.ticket === ticket) this.tabErrors[tab] = null;
         if (source(this.repo, this.on) !== from || this.tab !== tab) return;
         this.fetched = fetched;
         if (tab === "pulls") { this.pulls = read.pulls; this.pullsTotal = read.total; }
@@ -414,6 +417,7 @@ export default class Issues extends View {
         const gone = isDenied(error) && this.drop(source(repo, on), turn, tab);
         // Another tab's list was read: its error is not this one's.
         if (this.tab === tab && (gone || this.ticket === ticket)) { this.error = error; this.fetched = Date.now(); }
+        else if (this.tab !== tab && source(this.repo, this.on) === source(repo, on) && (gone || this.ticket === ticket)) this.tabErrors[tab] = error;
       } finally {
         if (this.ticket === ticket) this.loading = false;
         // Whatever the list did (it failed, or a later read overtook it): unfolded issues that moved, or that ↻ cleared.
@@ -443,7 +447,7 @@ export default class Issues extends View {
     const kept = repo ? this.kept(repo, on, "issues") : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked, kept.issues);
-    this.repo = repo; this.root = root; this.on = on; this.error = null; this.none = null;
+    this.repo = repo; this.root = root; this.on = on; this.error = null; this.none = null; this.tabErrors = {};
     this.loadKept();
   }
 
@@ -451,6 +455,8 @@ export default class Issues extends View {
   loadKept() {
     const { repo, on } = this, issues = repo ? this.kept(repo, on, "issues") : null, pulls = repo ? this.kept(repo, on, "pulls") : null, actions = repo ? this.kept(repo, on, "actions") : null;
     this.issues = issues?.issues ?? []; this.total = issues?.total ?? 0; this.ranked = Boolean(issues?.ranked);
+    // A first read that ended while another tab was in front settled no view: settle it from what was kept.
+    if (issues) this.startOn(issues.ranked, issues.issues);
     this.pulls = pulls?.pulls ?? []; this.pullsTotal = pulls?.total ?? 0;
     this.runs = actions?.runs ?? []; this.runsTotal = actions?.total ?? 0;
     this.fetched = ({ issues, pulls, actions })[this.tab]?.fetched ?? 0;
@@ -460,12 +466,13 @@ export default class Issues extends View {
   // shown). What was typed and unfolded is the other tab's: its numbers and groups mean other things.
   setTab(tab, cx) {
     if (!TABS.includes(tab) || tab === this.tab) return;
+    // Each tab keeps its own read error until a read of that tab succeeds.
+    if (this.repo) { this.tabErrors[this.tab] = this.error; this.error = this.tabErrors[tab] ?? null; }
     this.tab = tab;
     store("tab", JSON.stringify(tab));
     this.clearSearch(); this.expanded.clear(); this.cursor = null; this.flash = null; this.choosing = null; this.wary = null; this.menu = null;
     // A read of the other tab may have ended meanwhile: its list is in the kept ones.
     this.loadKept();
-    if (this.repo) this.error = null;
     this.scroll.scroll_to_item(0);
     if (this.repo && Date.now() - this.fetched > FRESH && this.shown()) this.reread(cx);
     cx.notify();
@@ -1688,7 +1695,7 @@ export default class Issues extends View {
   // those whose last run failed or is running, and how many of the runs were read.
   runsSummary(rows, matching, text) {
     if (text) return `${matching} of ${rows.length} match`;
-    const workflows = new Set(rows.map(r => r.last.workflow)).size, count = state => rows.filter(r => !r.last.pull && r.last.state === state).length;
+    const workflows = new Set(rows.map(r => r.last.workflowId)).size, count = state => rows.filter(r => !r.last.pull && r.last.state === state).length;
     const failing = count("failing"), running = count("running");
     return [`${workflows} workflow${workflows === 1 ? "" : "s"}`, failing && `${failing} failing`, running && `${running} running`,
       this.runsTotal > this.runs.length && `last ${this.runs.length} of ${this.runsTotal} runs`].filter(Boolean).join(" · ");
