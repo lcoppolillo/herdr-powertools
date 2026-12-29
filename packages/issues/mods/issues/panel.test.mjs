@@ -1843,3 +1843,53 @@ test("runs never reach an agent", async () => {
   const row = drawn.find(c => /^run-failing-0$/.test(c.id ?? ""));
   assert.ok(row && !row.has("on_mouse_down"), "no right-click on a row");
 });
+
+test("an automatic issues read of several pages stops once Actions is in front", async () => {
+  const p = await open({ issues: [node(1)], more: true });
+  await settle();
+  const run = app.exec, held = [];
+  app.exec = (cmd, args, o) => args[1] === "graphql" ? new Promise(done => held.push(() => done(run(cmd, args, o)))) : run(cmd, args, o);
+  p.panel.kept("me/a", null, "issues").fetched = 0;
+  p.panel.refresh(p.cx); await settle();
+  assert.equal(held.length, 1, "the first page is held");
+  app.calls = [];
+  p.panel.setTab("actions", p.cx); await settle();
+  held.splice(0).forEach(f => f()); await settle();
+  // The held first page is recorded when released; a second page would be a second call.
+  assert.deepEqual([app.calls.filter(a => a[1] === "graphql").length, held.length], [1, 0], "no further page of issues");
+});
+
+test("the starting view is settled from kept issues read while Actions was in front", async () => {
+  const p = await open({ labels: [], issues: [node(1)] });
+  await p.draw();
+  // Another repository, whose blocked issue would start it on Flow; its issues read is held.
+  app.issues = [node(1), node(2, { blockedBy: { nodes: [related(1)] } })];
+  const run = app.exec, held = [];
+  app.exec = (cmd, args, o) => args[1] === "graphql" ? new Promise(done => held.push(() => done(run(cmd, args, o)))) : run(cmd, args, o);
+  app.folder = "/b"; await p.draw(); await settle();
+  assert.equal(held.length, 1, "the issues read is held");
+  p.panel.setTab("actions", p.cx); await settle();
+  app.exec = run;
+  held.splice(0).forEach(f => f()); await settle();
+  p.panel.setTab("issues", p.cx); await settle(); await p.draw();
+  assert.deepEqual([p.panel.repo, p.panel.shownView], ["me/b", "flow"]);
+});
+
+test("a failed refresh stays on its tab after switching away and back", async () => {
+  const p = await onRuns({ runs: [ciRun(1)] });
+  app.runsFail = "gh: HTTP 502";
+  p.panel.refresh(p.cx, true); await settle();
+  assert.match(p.panel.error, /502/);
+  p.panel.setTab("issues", p.cx); await settle();
+  assert.equal(p.panel.error, null, "not on Issues");
+  p.panel.setTab("actions", p.cx); await settle();
+  assert.match(p.panel.error ?? "", /502/, "back on Actions, the warning is there");
+  app.runsFail = null;
+  p.panel.refresh(p.cx, true); await settle();
+  assert.equal(p.panel.error, null, "a read that succeeds clears it");
+});
+
+test("two workflows with one name are counted as two", async () => {
+  const p = await onRuns({ runs: [ciRun(1), ciRun(2, { workflow_id: 2, head_branch: "dev" })] });
+  assert.ok((await textsOf(p)).includes("2 workflows"));
+});
