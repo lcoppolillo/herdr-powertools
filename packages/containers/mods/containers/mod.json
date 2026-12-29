@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Containers",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Containers: Refresh",
+      "command": "containers.refresh",
+      "group": "Containers",
+      "words": "docker compose reload"
+    }
+  ]
+}

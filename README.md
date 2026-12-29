@@ -25,6 +25,7 @@ Each feature has a page with everything it does: every key, limit and edge case.
 | [Machine Stats](docs/machine-stats.md) | CPU, GPU, RAM, disk, power and temperature of every machine, under its name in the sidebar | `machine-stats` |
 | [Agents Sidebar](docs/unread-agents.md) | Track tasks, pin agents and mark idle agents unread | `mark-agents-unread` |
 | [Database Explorer](docs/database-explorer.md) | Browse local tables and review SQL writes. Requires the Go helper | `database-explorer` |
+| [Containers](docs/containers.md) | Every Docker container of the machine, with its logs, a shell and start or stop | `containers` |
 | [Git Panel](docs/git-panel.md) | Commit history, refs, branch review and everyday Git actions | `git-panel` |
 | [Git Diff](docs/git-diff.md) | A diff pane, side by side, with the changed words marked | `git-diff` |
 | [File Editor](docs/file-editor.md) | Edit and preview files in a pane, also from a path Cmd-clicked in a terminal | `file-editor`, `editor-links` |
@@ -40,7 +41,7 @@ Each feature has a page with everything it does: every key, limit and edge case.
 | [Hide Names](docs/hide-names.md) | Made-up names around the content, for a screenshot or a screen share | `hide-names`, `tabs-names`, `pane-names`, `side-names`, `toast-names` |
 | [Equalize panes](docs/pane-menu.md) | Evenly share a tab’s space among its panes from the terminal right-click menu | `pane-menu` |
 
-The `herdr-powertools` layout puts Editor, Files, Search, Git, Issues and Databases together on the tab bar and shows all of the above, with the panes you're not in faded and the dividers lit on hover. The repository also includes my key bindings and settings, notes for coding agents, and the [scripts that take these pictures](docs/screenshots/README.md).
+The `herdr-powertools` layout puts Editor, Files, Search, Git, Issues, Databases and Containers together on the tab bar and shows all of the above, with the panes you're not in faded and the dividers lit on hover. The repository also includes my key bindings and settings, notes for coding agents, and the [scripts that take these pictures](docs/screenshots/README.md).
 
 Open **[Power Tools Settings](docs/powertools-settings.md) → Features** from the command palette to turn Spotify Mini, Machine Stats, Agent Usage, Docker and DDEV in Spaces or Git state in Spaces on or off. You can also choose how often to refresh stats. These preferences apply across layouts. **Settings → Look** controls pane gaps, the sidebar button, space marks and how agents and helpers appear.
 
@@ -94,6 +95,14 @@ See who needs you and what each agent is working on. Group agents by priority or
 ![Local database pane](docs/images/database-explorer.webp)
 
 Browse SQLite, MySQL, MariaDB and PostgreSQL in the current space. Check SQL and preview supported writes before confirming. [Build the helper and connect](docs/database-explorer.md).
+
+### Containers
+
+See every Docker container of the machine you are on, the project's stack first. Follow its logs or open a shell in a tab, and start, stop or remove it from its right-click menu.
+
+![The Containers panel with a project's stack first, and a container's right-click menu](docs/images/containers.webp)
+
+[Everything about Containers](docs/containers.md)
 
 ### Git Panel
 
@@ -223,6 +232,7 @@ All in `keys.json`. A feature's page says what each key does; this is what to co
 | The editor | the sections `mod:file-editor` and `mod:file-editor > Input`, plus `cmd-shift-e` from `global` to toggle its pane with the Power Tools tab bar |
 | Git Panel | `ctrl-cmd-g` from `global` to toggle Git with the Power Tools tab bar |
 | Database Explorer | `ctrl-cmd-d` from `global` to toggle Databases with the Power Tools tab bar, and the section `mod:database-explorer > Input` |
+| Containers | `ctrl-cmd-o` from `global` to toggle Containers with the Power Tools tab bar |
 | Project Search | the sections `mod:project-search` and `mod:project-search > Input`, and `cmd-shift-f`, `f4`, `shift-f4` from `global` |
 | Go To | the section `mod:go-to > Input` and `cmd-p` from `global`, replacing `mod.open:picker` |
 | Go to File | the section `mod:go-to-file > Input`, and `cmd-o` from `global` |
@@ -286,7 +296,7 @@ The feature recipes explain where to place the mods and which companion tools th
 
 - The mods run their file and Git scripts with Git for Windows' `sh.exe`: Herdr's own `exec` finds no `sh` on the Windows PATH (`sh.js`).
 - Move to Recycle Bin, its undo, and Copy and Paste of files go through File Explorer's Recycle Bin and clipboard. On a drive with no Recycle Bin (a network drive, a USB stick) Move to Recycle Bin refuses, rather than have Windows delete the file for good, and a file too big for the bin gets Windows' own question, as in File Explorer.
-- The shortcuts are `keys.windows.json`: Alt+P Go To, Alt+Shift+P next agent needing attention, Alt+O Go to File, Alt+E Editor, Alt+G Git, Alt+Shift+D Databases, Alt+Shift+F Search (F4 and Shift+F4 step through matches), Alt+Shift+U Usage, Ctrl+Shift+H hide names, Ctrl+Shift+M choose which machines show stats, Alt+Shift+Left and Right Back and Forward, Alt+Shift+Z undo in Files, Alt+Shift+C and Alt+Shift+R Copy path and Copy relative path in Files, Delete to move the selected entries to the Recycle Bin in Files, Alt+Shift+1 to 9 an agent, Alt+Q Quick Actions; in the editor Ctrl+S, Ctrl+F, Ctrl+H, F3, Ctrl+D and the rest as in VS Code. Ctrl+Enter commits in the Git panel and runs the SQL in Database Explorer. Herdr's own Windows keys are left as they are.
+- The shortcuts are `keys.windows.json`: Alt+P Go To, Alt+Shift+P next agent needing attention, Alt+O Go to File, Alt+E Editor, Alt+G Git, Alt+Shift+D Databases, Alt+Shift+O Containers, Alt+Shift+F Search (F4 and Shift+F4 step through matches), Alt+Shift+U Usage, Ctrl+Shift+H hide names, Ctrl+Shift+M choose which machines show stats, Alt+Shift+Left and Right Back and Forward, Alt+Shift+Z undo in Files, Alt+Shift+C and Alt+Shift+R Copy path and Copy relative path in Files, Delete to move the selected entries to the Recycle Bin in Files, Alt+Shift+1 to 9 an agent, Alt+Q Quick Actions; in the editor Ctrl+S, Ctrl+F, Ctrl+H, F3, Ctrl+D and the rest as in VS Code. Ctrl+Enter commits in the Git panel and runs the SQL in Database Explorer. Herdr's own Windows keys are left as they are.
 - Not on Windows yet: the pictures in Markdown previews, and Hide Names showing names again when Herdr starts (its check uses `ps`): names hidden when Herdr closed stay hidden until you switch them back.
 
 ### Upgrading an earlier install

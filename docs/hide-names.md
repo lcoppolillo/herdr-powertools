@@ -22,6 +22,8 @@ In [Agent Usage](usage.md#subscriptions), Hide Names disguises account labels an
 
 In [Database Explorer](database-explorer.md#hide-names), the panel and pane mask names, values and SQL. You can browse and copy the original data. SQL and connection changes are disabled.
 
+In [Containers](containers.md), containers, images and stacks have made-up names. Copy name copies the real one.
+
 A rename dialog still holds the real name, and copying a machine’s login command copies the real one.
 
 Notifications show in a card of one size, names shown or hidden: a title or a text too long for it is cut to its first line, and resting the pointer on the card shows all of it. Herdr's own notification card grows with its text, but Herdr gives that card only to its own notifications mod.

@@ -45,7 +45,7 @@ test("late migration cannot overwrite a change or an active layout switch", asyn
 test("the status block shows only installed, enabled features and hides them without editing the layout file", async () => {
   const h = setup(async path => path.includes("/spotify-mini/") ? null : "{}");
   assert.equal(h.find(layout, "status").content.props.manageFeatures, true);
-  h.values[key] = { agent_usage: false, issues: false };
+  h.values[key] = { agent_usage: false, issues: false, containers: false };
   await h.syncBlocks();
   assert.deepEqual(h.calls, [["layout.show", "database"], ["layout.show", "machine-stats"]]);
   const block = h.find(layout, "machine-stats");
@@ -62,7 +62,7 @@ test("turning Issues off while it is the panel shown goes back to Files first", 
   const h = setup(async () => "{}");
   const block = h.find(layout, "issues"), body = h.find(layout, "panel-body");
   assert.equal(block.hidden, true);
-  h.values[key] = { agent_usage: false, machine_stats: false, database_explorer: false, spotify_mini: false, issues: false };
+  h.values[key] = { agent_usage: false, machine_stats: false, database_explorer: false, spotify_mini: false, issues: false, containers: false };
   block.hidden = false;
   try {
     await h.syncBlocks();
@@ -79,7 +79,7 @@ test("late manifest replies do not show disabled blocks", async () => {
   const h = setup(async () => "{}");
   h.values[key] = {};
   const pending = h.syncBlocks();
-  h.values[key] = { agent_usage: false, machine_stats: false, database_explorer: false, spotify_mini: false, issues: false };
+  h.values[key] = { agent_usage: false, machine_stats: false, database_explorer: false, spotify_mini: false, issues: false, containers: false };
   await pending;
   assert.deepEqual(h.calls, []);
 });
@@ -91,7 +91,7 @@ test("a live layout update adds Issues after the status mod has checked the old 
   const body = h.find(old, "panel-body");
   body.children = body.children.filter(child => child.id !== "issues");
   h.host.layout = () => old;
-  h.values[key] = { machine_stats: false, database_explorer: false, agent_usage: false, spotify_mini: false };
+  h.values[key] = { machine_stats: false, database_explorer: false, agent_usage: false, spotify_mini: false, containers: false };
   h.followBlocks(owner, cx);
   await settle();
   assert.deepEqual(h.calls, []);
@@ -116,7 +116,7 @@ test("watch only for missing enabled packages, and release the watch on disable"
     pending.cancel = () => { cancels++; resolve([]); };
     return pending;
   };
-  h.values[key] = { machine_stats: false, database_explorer: false, agent_usage: false, issues: false };
+  h.values[key] = { machine_stats: false, database_explorer: false, agent_usage: false, issues: false, containers: false };
   h.followBlocks(owner, cx);
   h.followBlocks(owner, cx);
   await new Promise(resolve => setImmediate(resolve));

@@ -52,10 +52,29 @@ chmod +x "$DEMO/bin/macmon"
 cat > "$DEMO/bin/docker" <<X
 #!/bin/sh
 echo "docker \$*" >> $DEMO/stub.log
+# The Containers panel's read is the one with whole ids.
+[ "\$1 \$3" = "ps --no-trunc" ] && exec cat "$DEMO/containers.jsonl"
 [ "\$1" = ps ] && exit 0
 [ "\$1 \$2" = "compose ls" ] || exit 1
 printf '%s\n' '[{"Name":"atlas-api","Status":"running(3)","ConfigFiles":"$D/atlas-api/compose.yaml"}]'
 X
+py - "$D" > "$DEMO/containers.jsonl" <<'P'
+import hashlib, json, sys
+def box(name, image, ports="", state="running", status="Up 3 hours", stack="", service="", tc=""):
+    print(json.dumps({"id": hashlib.sha256(name.encode()).hexdigest(), "name": name, "image": image, "state": state, "status": status,
+                      "ports": ", ".join(f"0.0.0.0:{p}->{q}/tcp, [::]:{p}->{q}/tcp" for p, q in ports) if ports else "", "stack": stack,
+                      "folder": f"{sys.argv[1]}/{stack}" if stack else "", "service": service, "tc": tc, "session": ""}))
+box("atlas-api-web-1", "atlas-api:dev", [(8080, 80)], status="Up 3 hours (healthy)", stack="atlas-api", service="web")
+box("atlas-api-db-1", "postgres:17", [(5432, 5432)], status="Up 3 hours (healthy)", stack="atlas-api", service="db")
+box("atlas-api-cache-1", "valkey/valkey:8", [(6379, 6379)], stack="atlas-api", service="cache")
+box("atlas-api-worker-1", "atlas-api:dev", status="Up 4 minutes (unhealthy)", stack="atlas-api", service="worker")
+box("atlas-api-migrate-1", "atlas-api:dev", state="exited", status="Exited (0) 3 hours ago", stack="atlas-api", service="migrate")
+box("quarry-warehouse-1", "clickhouse/clickhouse-server:25", [(8123, 8123), (9000, 9000)], stack="quarry", service="warehouse")
+box("mailpit", "axllent/mailpit:latest", [(8025, 8025), (1025, 1025)])
+box("scratch-db", "mariadb:11", state="exited", status="Exited (137) 2 days ago")
+for name, image in [("brave_tern", "postgres:17"), ("quiet_otter", "valkey/valkey:8"), ("reaper", "testcontainers/ryuk:0.12.0")]:
+    box(name, image, tc="true")
+P
 cat > "$DEMO/bin/ddev" <<X
 #!/bin/sh
 echo "ddev \$*" >> $DEMO/stub.log

@@ -13,14 +13,14 @@ USAGE_PANEL = (
 )
 
 # The builders of the controls. The first mod holds the source.
-CONTROLS = ("database-explorer", "agent-usage", "back-and-forward", "file-editor", "file-explorer", "git-diff", "git-panel",
+CONTROLS = ("database-explorer", "agent-usage", "back-and-forward", "containers", "file-editor", "file-explorer", "git-diff", "git-panel",
             "go-to", "go-to-file", "issues", "machine-stats", "mark-agents-unread", "powertools-settings", "project-search", "quick-actions",
             "spaces-sidebar", "spotify-mini")
 
 COPIES = {
     **{file: {"agent-usage", "powertools-settings"} for file in USAGE_PANEL},
     "controls.js": set(CONTROLS),
-    "alias.js": {"powertools-settings", "hide-names", "tabs-names", "pane-names", "toast-names", "spaces-sidebar", "mark-agents-unread", "agent-usage", "back-and-forward", "side-names", "machine-stats", "go-to"},
+    "alias.js": {"powertools-settings", "hide-names", "tabs-names", "pane-names", "toast-names", "spaces-sidebar", "mark-agents-unread", "agent-usage", "back-and-forward", "side-names", "machine-stats", "go-to", "containers"},
     "fieldkeys.js": {"file-editor", "project-search", "go-to-file", "go-to", "database-explorer"},
     "attention.js": {"mark-agents-unread", "go-to"},
     "remote.js": {"file-editor", "project-search"},

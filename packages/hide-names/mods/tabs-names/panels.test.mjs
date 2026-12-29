@@ -54,11 +54,12 @@ test("stale preferences cannot draw or restore an unavailable panel", () => {
 
 test("a tooltip has the key that is bound to what its button does, and Herdr's own Changes has none", () => {
   const { tipOf } = functionsFrom(new URL("./main.js", import.meta.url), { View: class {}, formatShortcut, window: () => ({ platform: "macos" }) }, ["tipOf"]);
-  const bindings = [["terminal", "alt-1", "tabs-names.toggle-git"], ["global", "ctrl-cmd-g", "tabs-names.toggle-git"], ["global", "ctrl-cmd-d", "tabs-names.toggle-database"]]
+  const bindings = [["terminal", "alt-1", "tabs-names.toggle-git"], ["global", "ctrl-cmd-g", "tabs-names.toggle-git"], ["global", "ctrl-cmd-d", "tabs-names.toggle-database"], ["global", "ctrl-cmd-o", "tabs-names.toggle-containers"]]
     .map(([section, keys, action]) => ({ section, keys, action }));
   const tips = (children, bindings) => panelTools({ children }).buttons.map(b => tipOf(b.label, b.toggle, bindings));
   const database = { id: "database", content: { mod: "database-explorer" } };
-  assert.deepEqual(tips([files, changes, search, database], bindings), ["Files", "Search", "Git (⌃⌘G)", "Databases (⌃⌘D)"]);
+  const containers = { id: "containers", content: { mod: "containers" } };
+  assert.deepEqual(tips([files, changes, search, containers, database], bindings), ["Files", "Search", "Git (⌃⌘G)", "Databases (⌃⌘D)", "Containers (⌃⌘O)"]);
   assert.deepEqual(tips([changes, database], []), ["Git", "Databases"]);
   assert.deepEqual(tips([{ id: "changes", content: { mod: "changes" } }], bindings), ["Changes"]);
 });

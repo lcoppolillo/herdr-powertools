@@ -10,6 +10,7 @@ const blocks = [
   ["machine_stats", "machine-stats", "machine-stats"],
   ["agent_usage", "usage-side", "agent-usage"],
   ["issues", "issues", "issues"],
+  ["containers", "containers", "containers"],
 ];
 
 function find(node, id) {

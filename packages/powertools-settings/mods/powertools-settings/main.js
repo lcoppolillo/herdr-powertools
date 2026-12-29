@@ -259,11 +259,12 @@ export default class PowerToolsSettings extends View {
   findUsage(cx) {
     const present = (file, mod = "agent-usage") => readTextFile(`${appHome()}/mods/${mod}/${file}`).then(text => text != null, () => false);
     cx.spawn(async cx => {
-      const [installed, claude, pi, spotify, stats, spaces, simple, forecast, database, list, issues, goodies, support] = await Promise.all([
+      const [installed, claude, pi, spotify, stats, spaces, simple, forecast, database, list, issues, goodies, support, containers] = await Promise.all([
         present("mod.json"), present("claude-statusline.mjs"), present("pi-quotas.js"),
         present("mod.json", "spotify-mini"), present("mod.json", "machine-stats"), present("mod.json", "spaces-sidebar"), present("compact.js"),
         present("forecast-schedule.js"), present("mod.json", "database-explorer"), present("mod.json", "mark-agents-unread"),
         present("mod.json", "issues"), present("mod.json", "holiday-goodies"), onlineSupport(readTextFile, `${appHome()}/mods/agent-usage`),
+        present("mod.json", "containers"),
       ]);
       // Agent tasks are drawn by the agents list, or by the spaces sidebar under its spaces.
       this.available = {
@@ -275,6 +276,7 @@ export default class PowerToolsSettings extends View {
         database_explorer: database,
         agent_tasks: list || spaces,
         issues,
+        containers,
         holiday_goodies: goodies,
       };
       this.hasUsage = installed;
@@ -347,6 +349,7 @@ export default class PowerToolsSettings extends View {
       .child(v_flex().w_full().child(heading(t, "Right panel")).child(card(t, [
         feature("issues", "Issues", "Show the open GitHub issues of the focused repository. Needs gh."),
         feature("database_explorer", "Database Explorer", "Browse local databases and run SQL in the current space."),
+        feature("containers", "Containers", "Show the Docker containers of the space's machine, their logs and a shell. Needs docker."),
       ])))
       .child(v_flex().w_full().child(heading(t, "Tabs and pane headers")).child(card(t, tabs))
         .when(festive && Boolean(this.birthdayError), el => el.child(caption(t, this.birthdayError, t.ansi1))))

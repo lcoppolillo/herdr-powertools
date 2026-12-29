@@ -106,8 +106,9 @@ export default class Tabs extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "toggle-git") this.togglePanel("changes", cx, "git-panel");
-        // names: Databases, as Git: nothing while Database Explorer is switched off or not installed (its block is hidden then).
+        // names: Databases and Containers, as Git: nothing while one is switched off or not installed (its block is hidden then).
         else if (command === "toggle-database") { if (shared("powertools.features")?.database_explorer !== false) this.togglePanel("database", cx, "database-explorer"); }
+        else if (command === "toggle-containers") { if (shared("powertools.features")?.containers !== false) this.togglePanel("containers", cx, "containers"); }
         else if (this.hasEditor && (command === "toggle-editor" || command === "open-editor")) this.editorAction(focused()?.tab, command);
       }
     });
